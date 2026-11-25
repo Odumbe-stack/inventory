@@ -62,6 +62,10 @@ purchasingAndContactsRouter.get('/suppliers', requireAuth, requireTenantContext,
   }
 });
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const cleanOptionalStr = (val: unknown): string | null =>
+  typeof val === 'string' && val.trim() ? val.trim() : null;
+
 purchasingAndContactsRouter.post(
   '/suppliers',
   requireAuth,
@@ -70,27 +74,105 @@ purchasingAndContactsRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const { name, contactPerson, phone, email, taxPin, paymentTerms, address, notes } = req.body;
-      if (!name?.trim()) return res.status(400).json({ error: 'Supplier name is required.' });
+      const cleanName = typeof name === 'string' ? name.trim() : '';
+      if (!cleanName) return res.status(400).json({ error: 'Supplier name is required.' });
+
+      const cleanTaxPin = cleanOptionalStr(taxPin)?.toUpperCase() || null;
 
       const [created] = await db
         .insert(suppliers)
         .values({
           tenantId: req.tenant!.id,
-          name: name.trim(),
-          contactPerson: contactPerson?.trim() || null,
-          phone: phone?.trim() || null,
-          email: email?.trim() || null,
-          taxPin: taxPin?.trim() || null,
-          paymentTerms: paymentTerms?.trim() || 'Net 30',
-          address: address?.trim() || null,
-          notes: notes?.trim() || null,
+          name: cleanName,
+          contactPerson: cleanOptionalStr(contactPerson),
+          phone: cleanOptionalStr(phone),
+          email: cleanOptionalStr(email),
+          taxPin: cleanTaxPin,
+          paymentTerms: cleanOptionalStr(paymentTerms) || 'Net 30',
+          address: cleanOptionalStr(address),
+          notes: cleanOptionalStr(notes),
         })
         .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId: req.tenant!.id,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'SUPPLIER_CREATED',
+        entityType: 'supplier',
+        entityId: created.id,
+        summary: { name: created.name, taxPin: created.taxPin },
+      });
 
       res.status(201).json({ data: created });
     } catch (err) {
       console.error('Error creating supplier:', err);
       res.status(500).json({ error: 'Failed to create supplier.' });
+    }
+  }
+);
+
+purchasingAndContactsRouter.patch(
+  '/suppliers/:id',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const supplierId = req.params.id;
+      if (!UUID_REGEX.test(supplierId)) {
+        return res.status(400).json({ error: 'Invalid supplier ID.' });
+      }
+
+      const [existing] = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.tenantId, tenantId)));
+      if (!existing) {
+        return res.status(404).json({ error: 'Supplier not found.' });
+      }
+
+      const { name, contactPerson, phone, email, taxPin, paymentTerms, address, notes } = req.body;
+      const cleanName = typeof name === 'string' ? name.trim() : existing.name;
+      if (!cleanName) return res.status(400).json({ error: 'Supplier name is required.' });
+
+      const cleanTaxPin =
+        taxPin !== undefined ? cleanOptionalStr(taxPin)?.toUpperCase() || null : existing.taxPin;
+
+      const [updated] = await db
+        .update(suppliers)
+        .set({
+          name: cleanName,
+          contactPerson:
+            contactPerson !== undefined ? cleanOptionalStr(contactPerson) : existing.contactPerson,
+          phone: phone !== undefined ? cleanOptionalStr(phone) : existing.phone,
+          email: email !== undefined ? cleanOptionalStr(email) : existing.email,
+          taxPin: cleanTaxPin,
+          paymentTerms:
+            paymentTerms !== undefined
+              ? cleanOptionalStr(paymentTerms) || 'Net 30'
+              : existing.paymentTerms,
+          address: address !== undefined ? cleanOptionalStr(address) : existing.address,
+          notes: notes !== undefined ? cleanOptionalStr(notes) : existing.notes,
+        })
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.tenantId, tenantId)))
+        .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'SUPPLIER_UPDATED',
+        entityType: 'supplier',
+        entityId: updated.id,
+        summary: { name: updated.name, taxPin: updated.taxPin },
+      });
+
+      res.json({ data: updated });
+    } catch (err) {
+      console.error('Error updating supplier:', err);
+      res.status(500).json({ error: 'Failed to update supplier.' });
     }
   }
 );

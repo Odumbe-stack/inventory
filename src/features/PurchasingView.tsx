@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, PackageCheck, CreditCard, Trash2 } from 'lucide-react';
+import { Plus, PackageCheck, CreditCard, Trash2, Pencil } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
@@ -39,14 +39,17 @@ export function PurchasingView() {
     Record<string, { acceptedQty: string; rejectedQty: string }>
   >({});
 
-  // Supplier Modal
+  // Supplier Create / Edit Modal
   const [supModalOpen, setSupModalOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [supName, setSupName] = useState('');
   const [supContact, setSupContact] = useState('');
   const [supPhone, setSupPhone] = useState('');
   const [supEmail, setSupEmail] = useState('');
   const [supTaxPin, setSupTaxPin] = useState('');
   const [supTerms, setSupTerms] = useState('Net 30');
+  const [supAddress, setSupAddress] = useState('');
+  const [supNotes, setSupNotes] = useState('');
 
   // Supplier Payment Modal
   const [payTargetPo, setPayTargetPo] = useState<PurchaseOrder | null>(null);
@@ -161,30 +164,66 @@ export function PurchasingView() {
     }
   };
 
-  const handleCreateSupplier = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await apiFetch('/suppliers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: supName,
-          contactPerson: supContact,
-          phone: supPhone,
-          email: supEmail,
-          taxPin: supTaxPin,
-          paymentTerms: supTerms,
-        }),
-      });
-      showToast('Supplier created.');
-      setSupModalOpen(false);
+  const openSupplierModal = (supplier?: Supplier) => {
+    if (supplier) {
+      setEditingSupplier(supplier);
+      setSupName(supplier.name || '');
+      setSupContact(supplier.contactPerson || '');
+      setSupPhone(supplier.phone || '');
+      setSupEmail(supplier.email || '');
+      setSupTaxPin(supplier.taxPin || '');
+      setSupTerms(supplier.paymentTerms || 'Net 30');
+      setSupAddress(supplier.address || '');
+      setSupNotes(supplier.notes || '');
+    } else {
+      setEditingSupplier(null);
       setSupName('');
       setSupContact('');
       setSupPhone('');
       setSupEmail('');
       setSupTaxPin('');
+      setSupTerms('Net 30');
+      setSupAddress('');
+      setSupNotes('');
+    }
+    setSupModalOpen(true);
+  };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      name: supName,
+      contactPerson: supContact,
+      phone: supPhone,
+      email: supEmail,
+      taxPin: supTaxPin.trim().toUpperCase(),
+      paymentTerms: supTerms,
+      address: supAddress,
+      notes: supNotes,
+    };
+
+    try {
+      if (editingSupplier) {
+        await apiFetch<{ data: Supplier }>(`/suppliers/${editingSupplier.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        showToast('Supplier details updated.');
+      } else {
+        const res = await apiFetch<{ data: Supplier }>('/suppliers', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        showToast('Supplier created.');
+        if (poModalOpen && res.data?.id) {
+          setPoSupplierId(res.data.id);
+        }
+      }
+      setSupModalOpen(false);
+      setEditingSupplier(null);
       await loadData();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to create supplier.', 'error');
+      showToast((err as Error)?.message || 'Failed to save supplier.', 'error');
     }
   };
 
@@ -236,16 +275,32 @@ export function PurchasingView() {
           </button>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           {canManagePO && (
-            <button
-              type="button"
-              onClick={() => (tab === 'orders' ? openNewPoModal() : setSupModalOpen(true))}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-            >
-              <Plus className="w-4 h-4" />
-              {tab === 'orders' ? 'New Purchase Order' : 'New Supplier'}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => openSupplierModal()}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                  tab === 'suppliers'
+                    ? 'text-white bg-teal-700 hover:bg-teal-800'
+                    : 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                New Supplier
+              </button>
+              {tab === 'orders' && (
+                <button
+                  type="button"
+                  onClick={openNewPoModal}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                >
+                  <Plus className="w-4 h-4" />
+                  New Purchase Order
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -368,12 +423,13 @@ export function PurchasingView() {
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                  <th className="px-4 py-3 font-medium">Supplier</th>
+                  <th className="px-4 py-3 font-medium">Supplier &amp; KRA PIN</th>
                   <th className="px-4 py-3 font-medium">Contact &amp; Terms</th>
                   <th className="px-4 py-3 font-medium text-right">Total Ordered</th>
                   <th className="px-4 py-3 font-medium text-right">Received Value</th>
                   <th className="px-4 py-3 font-medium text-right">Paid</th>
                   <th className="px-4 py-3 font-medium text-right">Outstanding Payable</th>
+                  {canManagePO && <th className="px-4 py-3 font-medium text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -382,12 +438,21 @@ export function PurchasingView() {
                     <td className="px-4 py-3">
                       <div className="font-medium text-slate-900">{s.name}</div>
                       <div className="font-mono text-[11px] text-slate-500">
-                        {s.taxPin ? `PIN: ${s.taxPin}` : ''} {s.address ? `· ${s.address}` : ''}
+                        {s.taxPin ? `KRA PIN: ${s.taxPin}` : 'KRA PIN: —'}
+                        {s.address ? ` · ${s.address}` : ''}
                       </div>
+                      {s.notes && (
+                        <div className="text-[11px] text-slate-400 truncate max-w-xs">{s.notes}</div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
-                      <div>{s.contactPerson} · {s.phone}</div>
-                      <div className="text-[11px] text-slate-500">{s.email} · {s.paymentTerms}</div>
+                      <div>
+                        {s.contactPerson || '—'}
+                        {s.phone ? ` · ${s.phone}` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {s.email || '—'} · {s.paymentTerms || 'Net 30'}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right font-mono">{formatMoney(s.totalOrdered, currency)}</td>
                     <td className="px-4 py-3 text-right font-mono">{formatMoney(s.totalReceivedValue, currency)}</td>
@@ -395,6 +460,18 @@ export function PurchasingView() {
                     <td className="px-4 py-3 text-right font-mono font-semibold text-amber-700">
                       {formatMoney(s.outstandingBalance, currency)}
                     </td>
+                    {canManagePO && (
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openSupplierModal(s)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-100"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -418,7 +495,19 @@ export function PurchasingView() {
         <form onSubmit={handleCreatePo} className="space-y-4">
           <div className={hasMultipleBranches ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : ''}>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Supplier</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-700">Supplier</label>
+                {canManagePO && (
+                  <button
+                    type="button"
+                    onClick={() => openSupplierModal()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:text-teal-800"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add New Supplier
+                  </button>
+                )}
+              </div>
               <select
                 required
                 value={poSupplierId}
@@ -428,6 +517,7 @@ export function PurchasingView() {
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
+                    {s.taxPin ? ` (${s.taxPin})` : ''}
                   </option>
                 ))}
               </select>
@@ -716,58 +806,123 @@ export function PurchasingView() {
         )}
       </Modal>
 
-      {/* Supplier Create Modal */}
-      <Modal open={supModalOpen} onClose={() => setSupModalOpen(false)} title="Add Hardware Supplier">
-        <form onSubmit={handleCreateSupplier} className="space-y-3">
-          <input
-            type="text"
-            required
-            placeholder="Supplier Legal Name"
-            value={supName}
-            onChange={(e) => setSupName(e.target.value)}
-            className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
-          />
-          <div className="grid grid-cols-2 gap-3">
+      {/* Supplier Create / Edit Modal */}
+      <Modal
+        open={supModalOpen}
+        onClose={() => {
+          setSupModalOpen(false);
+          setEditingSupplier(null);
+        }}
+        title={editingSupplier ? `Edit Supplier — ${editingSupplier.name}` : 'Add Hardware Supplier'}
+        subtitle="Record supplier legal details, KRA PIN, contact information, and payment terms."
+      >
+        <form onSubmit={handleSaveSupplier} className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Supplier Legal Name *
+            </label>
             <input
               type="text"
-              placeholder="Contact Person"
-              value={supContact}
-              onChange={(e) => setSupContact(e.target.value)}
-              className="border border-slate-300 rounded-lg px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Phone"
-              value={supPhone}
-              onChange={(e) => setSupPhone(e.target.value)}
-              className="border border-slate-300 rounded-lg px-3 py-2 text-xs"
-            />
-            <input
-              type="email"
-              placeholder="Email"
-              value={supEmail}
-              onChange={(e) => setSupEmail(e.target.value)}
-              className="border border-slate-300 rounded-lg px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              placeholder="Tax PIN"
-              value={supTaxPin}
-              onChange={(e) => setSupTaxPin(e.target.value)}
-              className="border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono"
+              required
+              placeholder="e.g., Mombasa Steel & Hardware Distributors Ltd"
+              value={supName}
+              onChange={(e) => setSupName(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
             />
           </div>
-          <input
-            type="text"
-            placeholder="Payment Terms (e.g., Net 30)"
-            value={supTerms}
-            onChange={(e) => setSupTerms(e.target.value)}
-            className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                KRA / Tax PIN
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., P051234567K"
+                value={supTaxPin}
+                onChange={(e) => setSupTaxPin(e.target.value.toUpperCase())}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Payment Terms
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., Net 30, Cash on Delivery"
+                value={supTerms}
+                onChange={(e) => setSupTerms(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Contact Person
+              </label>
+              <input
+                type="text"
+                placeholder="Account manager / rep name"
+                value={supContact}
+                onChange={(e) => setSupContact(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Phone Number
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., +254 712 345 678"
+                value={supPhone}
+                onChange={(e) => setSupPhone(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                placeholder="orders@supplier.co.ke"
+                value={supEmail}
+                onChange={(e) => setSupEmail(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Physical Address
+              </label>
+              <input
+                type="text"
+                placeholder="Industrial Area, Enterprise Rd, Nairobi"
+                value={supAddress}
+                onChange={(e) => setSupAddress(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Notes</label>
+            <textarea
+              rows={2}
+              placeholder="Bank paybill, delivery schedule, or account notes (optional)"
+              value={supNotes}
+              onChange={(e) => setSupNotes(e.target.value)}
+              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+            />
+          </div>
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setSupModalOpen(false)}
+              onClick={() => {
+                setSupModalOpen(false);
+                setEditingSupplier(null);
+              }}
               className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
             >
               Cancel
@@ -776,7 +931,7 @@ export function PurchasingView() {
               type="submit"
               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
             >
-              Save Supplier
+              {editingSupplier ? 'Update Supplier' : 'Save Supplier'}
             </button>
           </div>
         </form>

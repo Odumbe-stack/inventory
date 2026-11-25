@@ -1,8 +1,36 @@
+import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { ShieldCheck, Boxes, ShoppingCart, BarChart3 } from 'lucide-react';
 
 export function SignInScreen() {
-  const { signInWithGoogle, authError } = useAuth();
+  const { authProvider, signInWithGoogle, signInWithEmail, signUpWithEmail, authError } = useAuth();
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+
+  const handleEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setInfoMessage(null);
+    try {
+      if (mode === 'signin') {
+        await signInWithEmail(email, password);
+      } else {
+        const res = await signUpWithEmail(email, password, fullName);
+        if (res.needsEmailConfirmation) {
+          setInfoMessage('Account created. Check your email inbox to confirm before signing in.');
+          setMode('signin');
+        }
+      }
+    } catch {
+      // Error surfaced via authError in context
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
@@ -59,8 +87,9 @@ export function SignInScreen() {
         <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-center bg-white">
           <h2 className="font-display text-xl font-bold text-slate-900">Sign in to your workspace</h2>
           <p className="text-sm text-slate-500 mt-2 leading-relaxed">
-            Authenticate with your Google account to access your hardware shop, inventory, and
-            assigned counter permissions.
+            {authProvider === 'supabase'
+              ? 'Sign in with your Supabase account email or Google to access your hardware shop.'
+              : 'Authenticate with your Google account to access your hardware shop, inventory, and assigned counter permissions.'}
           </p>
 
           {authError && (
@@ -69,10 +98,94 @@ export function SignInScreen() {
             </div>
           )}
 
+          {infoMessage && (
+            <div className="mt-5 p-3 rounded-lg border border-teal-200 bg-teal-50 text-xs text-teal-800">
+              {infoMessage}
+            </div>
+          )}
+
+          {authProvider === 'supabase' && (
+            <form onSubmit={handleEmailSubmit} className="mt-5 space-y-3">
+              {mode === 'signup' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="e.g., Fredrick Odumbe"
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50"
+              >
+                {submitting
+                  ? 'Please wait...'
+                  : mode === 'signin'
+                    ? 'Sign in with Email'
+                    : 'Create Account'}
+              </button>
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode(mode === 'signin' ? 'signup' : 'signin');
+                    setInfoMessage(null);
+                  }}
+                  className="text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline"
+                >
+                  {mode === 'signin'
+                    ? 'Need an account? Create one'
+                    : 'Already have an account? Sign in'}
+                </button>
+              </div>
+              <div className="relative py-2">
+                <div className="absolute inset-0 flex items-center">
+                  <div className="w-full border-t border-slate-200" />
+                </div>
+                <div className="relative flex justify-center text-[11px] uppercase">
+                  <span className="bg-white px-2 text-slate-400">Or</span>
+                </div>
+              </div>
+            </form>
+          )}
+
           <button
             type="button"
             onClick={signInWithGoogle}
-            className="mt-6 w-full inline-flex items-center justify-center gap-3 px-4 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2"
+            className={`${
+              authProvider === 'supabase'
+                ? 'w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors'
+                : 'mt-6 w-full inline-flex items-center justify-center gap-3 px-4 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2'
+            }`}
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
               <path

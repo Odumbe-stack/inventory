@@ -1,10 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
+import { isSupabaseAuthConfigured, supabase } from '../lib/supabase';
 import type { Branch, CashierShift, DbUser, Tenant, TenantMembership } from '../types/hims';
 
+export interface AuthSessionUser {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+}
+
 interface AuthContextValue {
-  firebaseUser: User | null;
+  authProvider: 'supabase' | 'firebase';
+  firebaseUser: AuthSessionUser | null;
   dbUser: DbUser | null;
   memberships: TenantMembership[];
   activeTenant: Tenant | null;
@@ -19,6 +27,12 @@ interface AuthContextValue {
   loading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (
+    email: string,
+    password: string,
+    fullName?: string
+  ) => Promise<{ needsEmailConfirmation: boolean }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<void>;
   hasPermission: (perm: string) => boolean;
@@ -28,7 +42,9 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const authProvider: 'supabase' | 'firebase' = isSupabaseAuthConfigured ? 'supabase' : 'firebase';
+
+  const [firebaseUser, setFirebaseUser] = useState<AuthSessionUser | null>(null);
   const [dbUser, setDbUser] = useState<DbUser | null>(null);
   const [memberships, setMemberships] = useState<TenantMembership[]>([]);
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
@@ -41,13 +57,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const apiFetch = useCallback(
-    async <T = unknown>(path: string, options: RequestInit = {}): Promise<T> => {
-      const currentUser = auth.currentUser;
-      if (!currentUser) {
+  const getAccessToken = useCallback(async (): Promise<string> => {
+    if (isSupabaseAuthConfigured && supabase) {
+      const { data, error } = await supabase.auth.getSession();
+      if (error || !data.session?.access_token) {
         throw new Error('Not authenticated.');
       }
-      const token = await currentUser.getIdToken();
+      return data.session.access_token;
+    }
+
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('Not authenticated.');
+    }
+    return currentUser.getIdToken();
+  }, []);
+
+  const apiFetch = useCallback(
+    async <T = unknown>(path: string, options: RequestInit = {}): Promise<T> => {
+      const token = await getAccessToken();
       const headers = new Headers(options.headers || {});
       headers.set('Authorization', `Bearer ${token}`);
       if (!headers.has('Content-Type') && options.body && !(options.body instanceof FormData)) {
@@ -78,14 +106,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return payload as T;
     },
-    [selectedTenantId, rolePreview]
+    [getAccessToken, selectedTenantId, rolePreview]
   );
 
   const loadMe = useCallback(
-    async (user: User, tenantOverride?: string, previewOverride?: string) => {
+    async (tokenOverride?: string, tenantOverride?: string, previewOverride?: string) => {
       try {
         setAuthError(null);
-        const token = await user.getIdToken();
+        const token = tokenOverride || (await getAccessToken());
         const headers: Record<string, string> = {
           Authorization: `Bearer ${token}`,
         };
@@ -130,41 +158,146 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     },
-    [selectedTenantId, rolePreview]
+    [getAccessToken, selectedTenantId, rolePreview]
   );
 
+  const clearWorkspaceState = useCallback(() => {
+    setDbUser(null);
+    setMemberships([]);
+    setActiveTenant(null);
+    setActiveMembership(null);
+    setBranches([]);
+    setOpenShifts([]);
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
+    if (isSupabaseAuthConfigured && supabase) {
+      let active = true;
+      supabase.auth.getSession().then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          setAuthError(error.message);
+          clearWorkspaceState();
+          return;
+        }
+        const supUser = data.session?.user;
+        if (supUser && data.session?.access_token) {
+          const meta = (supUser.user_metadata || {}) as Record<string, unknown>;
+          setFirebaseUser({
+            uid: supUser.id,
+            email: supUser.email ?? null,
+            displayName: typeof meta.full_name === 'string' ? meta.full_name : null,
+          });
+          loadMe(data.session.access_token);
+        } else {
+          setFirebaseUser(null);
+          clearWorkspaceState();
+        }
+      });
+
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (!active) return;
+        if (session?.user && session.access_token) {
+          const meta = (session.user.user_metadata || {}) as Record<string, unknown>;
+          setFirebaseUser({
+            uid: session.user.id,
+            email: session.user.email ?? null,
+            displayName: typeof meta.full_name === 'string' ? meta.full_name : null,
+          });
+          loadMe(session.access_token);
+        } else {
+          setFirebaseUser(null);
+          clearWorkspaceState();
+        }
+      });
+
+      return () => {
+        active = false;
+        subscription.unsubscribe();
+      };
+    }
+
+    const unsub = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        loadMe(user);
+        setFirebaseUser({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+        });
+        const token = await user.getIdToken();
+        loadMe(token);
       } else {
-        setDbUser(null);
-        setMemberships([]);
-        setActiveTenant(null);
-        setActiveMembership(null);
-        setBranches([]);
-        setOpenShifts([]);
-        setLoading(false);
+        setFirebaseUser(null);
+        clearWorkspaceState();
       }
     });
     return () => unsub();
-  }, [loadMe]);
+  }, [clearWorkspaceState, loadMe]);
 
   const signInWithGoogle = async () => {
     setAuthError(null);
     try {
+      if (isSupabaseAuthConfigured && supabase) {
+        const { error } = await supabase.auth.signInWithOAuth({
+          provider: 'google',
+          options: { redirectTo: window.location.origin },
+        });
+        if (error) throw error;
+        return;
+      }
       await signInWithPopup(auth, googleAuthProvider);
     } catch (err: unknown) {
       setAuthError((err as Error)?.message || 'Sign-in was cancelled or failed.');
     }
   };
 
+  const signInWithEmail = async (email: string, password: string) => {
+    setAuthError(null);
+    if (!supabase) {
+      setAuthError('Email sign-in requires Supabase Auth configuration.');
+      return;
+    }
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) {
+      setAuthError(error.message);
+      throw error;
+    }
+  };
+
+  const signUpWithEmail = async (
+    email: string,
+    password: string,
+    fullName?: string
+  ): Promise<{ needsEmailConfirmation: boolean }> => {
+    setAuthError(null);
+    if (!supabase) {
+      throw new Error('Email sign-up requires Supabase Auth configuration.');
+    }
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: fullName?.trim() ? { data: { full_name: fullName.trim() } } : undefined,
+    });
+    if (error) {
+      setAuthError(error.message);
+      throw error;
+    }
+    return { needsEmailConfirmation: !data.session };
+  };
+
   const signOut = async () => {
-    await fbSignOut(auth);
+    if (isSupabaseAuthConfigured && supabase) {
+      await supabase.auth.signOut();
+    } else {
+      await fbSignOut(auth);
+    }
     setSelectedTenantId('');
     setRolePreview('');
     setActiveBranchId('');
+    setAuthError(null);
   };
 
   const switchTenant = (tenantId: string) => {
@@ -172,13 +305,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setActiveBranchId('');
     setRolePreview('');
     if (firebaseUser) {
-      loadMe(firebaseUser, tenantId, '');
+      loadMe(undefined, tenantId, '');
     }
   };
 
   const refreshSession = useCallback(async () => {
     if (firebaseUser) {
-      await loadMe(firebaseUser);
+      await loadMe();
     }
   }, [firebaseUser, loadMe]);
 
@@ -193,6 +326,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   return (
     <AuthContext.Provider
       value={{
+        authProvider,
         firebaseUser,
         dbUser,
         memberships,
@@ -205,12 +339,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         rolePreview,
         setRolePreview: (r: string) => {
           setRolePreview(r);
-          if (firebaseUser) loadMe(firebaseUser, undefined, r);
+          if (firebaseUser) loadMe(undefined, undefined, r);
         },
         switchTenant,
         loading,
         authError,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
         signOut,
         refreshSession,
         hasPermission,

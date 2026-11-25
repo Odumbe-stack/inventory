@@ -17,7 +17,7 @@ import { ReportsView } from './features/ReportsView';
 import { AdminView } from './features/AdminView';
 
 function HimsWorkspace() {
-  const { firebaseUser, activeTenant, branches, loading, authError } = useAuth();
+  const { firebaseUser, activeTenant, branches, loading, authError, signOut } = useAuth();
   const [activeNav, setActiveNav] = useState<NavSectionKey>('dashboard');
 
   if (loading) {
@@ -40,6 +40,13 @@ function HimsWorkspace() {
             Unable to load business workspace
           </h2>
           <p className="text-xs text-red-700">{authError}</p>
+          <button
+            type="button"
+            onClick={signOut}
+            className="inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+          >
+            Sign out &amp; switch account
+          </button>
         </div>
       </div>
     );

@@ -1,20 +1,38 @@
+import fs from 'fs';
+import path from 'path';
 import { Router } from 'express';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, getTableName, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
   branches,
+  cashierShifts,
   categories,
+  customers,
   expenses,
+  goodsReceiptItems,
+  goodsReceipts,
   inventoryBalances,
   payments,
+  productImages,
   products,
+  productUnits,
+  purchaseOrderItems,
   purchaseOrders,
+  quotationItems,
+  quotations,
   returnItems,
   returns,
   saleItems,
   sales,
+  stockMovements,
+  stockTransfers,
+  supplierPayments,
+  suppliers,
+  tenants,
+  tenantUsers,
   unitsOfMeasure,
+  users,
 } from '../../db/schema.ts';
 import { fromCents, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
@@ -466,6 +484,149 @@ reportsAndAuditRouter.post(
       });
     } catch (err: unknown) {
       res.status(400).json({ error: (err as Error)?.message || 'SQL execution failed.' });
+    }
+  }
+);
+
+function escapePgString(str: string): string {
+  const cleaned = str.replace(/\0/g, '');
+  if (/[\n\r\t\\]/.test(cleaned)) {
+    const escaped = cleaned
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "''")
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t');
+    return `E'${escaped}'`;
+  }
+  return `'${cleaned.replace(/'/g, "''")}'`;
+}
+
+function toSqlLiteral(value: unknown, columnType: string): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (columnType === 'PgJsonb') {
+    return `${escapePgString(JSON.stringify(value))}::jsonb`;
+  }
+  if (value instanceof Date) {
+    return `'${value.toISOString()}'::timestamptz`;
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : 'NULL';
+  }
+  return escapePgString(String(value));
+}
+
+function buildInsertStatements(table: Parameters<typeof getTableColumns>[0], rows: Record<string, unknown>[]): string[] {
+  if (rows.length === 0) return [];
+  const tableName = getTableName(table);
+  const cols = getTableColumns(table);
+  const entries = Object.entries(cols);
+  const colNamesSql = entries.map(([, col]) => `"${col.name}"`).join(', ');
+
+  return rows.map((row) => {
+    const vals = entries.map(([propKey, col]) => toSqlLiteral(row[propKey], col.columnType)).join(', ');
+    return `INSERT INTO "${tableName}" (${colNamesSql}) VALUES (${vals}) ON CONFLICT DO NOTHING;`;
+  });
+}
+
+// Export full Supabase-ready schema + active tenant data migration SQL
+reportsAndAuditRouter.get(
+  '/admin/export-sql',
+  requireAuth,
+  requireTenantContext,
+  async (req: AuthRequest, res) => {
+    try {
+      if (req.membership?.role !== 'owner' && !req.dbUser?.isPlatformAdmin) {
+        return res.status(403).json({ error: 'Only business owners can export the migration SQL.' });
+      }
+
+      const tenantId = req.tenant!.id;
+      const chunks: string[] = [];
+
+      const schemaFilePath = path.resolve(process.cwd(), 'supabase', 'schema.sql');
+      if (fs.existsSync(schemaFilePath)) {
+        chunks.push(fs.readFileSync(schemaFilePath, 'utf-8').trim());
+        chunks.push('');
+      }
+
+      const tenantMemberRows = await db
+        .select()
+        .from(tenantUsers)
+        .where(eq(tenantUsers.tenantId, tenantId));
+
+      const userIdSet = new Set<number>();
+      if (req.dbUser?.id) userIdSet.add(req.dbUser.id);
+      for (const m of tenantMemberRows) {
+        if (m.userId) userIdSet.add(m.userId);
+      }
+
+      const userRows =
+        userIdSet.size > 0
+          ? await db.select().from(users).where(inArray(users.id, Array.from(userIdSet)))
+          : [];
+
+      const tenantScopedTables = [
+        { table: branches, rows: await db.select().from(branches).where(eq(branches.tenantId, tenantId)) },
+        { table: tenantUsers, rows: tenantMemberRows },
+        { table: categories, rows: await db.select().from(categories).where(eq(categories.tenantId, tenantId)) },
+        { table: unitsOfMeasure, rows: await db.select().from(unitsOfMeasure).where(eq(unitsOfMeasure.tenantId, tenantId)) },
+        { table: products, rows: await db.select().from(products).where(eq(products.tenantId, tenantId)) },
+        { table: productImages, rows: await db.select().from(productImages).where(eq(productImages.tenantId, tenantId)) },
+        { table: productUnits, rows: await db.select().from(productUnits).where(eq(productUnits.tenantId, tenantId)) },
+        { table: inventoryBalances, rows: await db.select().from(inventoryBalances).where(eq(inventoryBalances.tenantId, tenantId)) },
+        { table: stockMovements, rows: await db.select().from(stockMovements).where(eq(stockMovements.tenantId, tenantId)) },
+        { table: stockTransfers, rows: await db.select().from(stockTransfers).where(eq(stockTransfers.tenantId, tenantId)) },
+        { table: suppliers, rows: await db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId)) },
+        { table: customers, rows: await db.select().from(customers).where(eq(customers.tenantId, tenantId)) },
+        { table: purchaseOrders, rows: await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId)) },
+        { table: purchaseOrderItems, rows: await db.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.tenantId, tenantId)) },
+        { table: goodsReceipts, rows: await db.select().from(goodsReceipts).where(eq(goodsReceipts.tenantId, tenantId)) },
+        { table: goodsReceiptItems, rows: await db.select().from(goodsReceiptItems).where(eq(goodsReceiptItems.tenantId, tenantId)) },
+        { table: supplierPayments, rows: await db.select().from(supplierPayments).where(eq(supplierPayments.tenantId, tenantId)) },
+        { table: cashierShifts, rows: await db.select().from(cashierShifts).where(eq(cashierShifts.tenantId, tenantId)) },
+        { table: sales, rows: await db.select().from(sales).where(eq(sales.tenantId, tenantId)) },
+        { table: saleItems, rows: await db.select().from(saleItems).where(eq(saleItems.tenantId, tenantId)) },
+        { table: quotations, rows: await db.select().from(quotations).where(eq(quotations.tenantId, tenantId)) },
+        { table: quotationItems, rows: await db.select().from(quotationItems).where(eq(quotationItems.tenantId, tenantId)) },
+        { table: returns, rows: await db.select().from(returns).where(eq(returns.tenantId, tenantId)) },
+        { table: returnItems, rows: await db.select().from(returnItems).where(eq(returnItems.tenantId, tenantId)) },
+        { table: payments, rows: await db.select().from(payments).where(eq(payments.tenantId, tenantId)) },
+        { table: expenses, rows: await db.select().from(expenses).where(eq(expenses.tenantId, tenantId)) },
+        { table: auditLogs, rows: await db.select().from(auditLogs).where(eq(auditLogs.tenantId, tenantId)) },
+      ];
+
+      const tenantRows = await db.select().from(tenants).where(eq(tenants.id, tenantId));
+
+      chunks.push('-- Tenant Data Export (run in Supabase SQL Editor after schema creation)');
+      chunks.push('BEGIN;');
+      chunks.push(...buildInsertStatements(users, userRows as Record<string, unknown>[]));
+      chunks.push(...buildInsertStatements(tenants, tenantRows as Record<string, unknown>[]));
+
+      let totalRows = userRows.length + tenantRows.length;
+      for (const entry of tenantScopedTables) {
+        totalRows += entry.rows.length;
+        chunks.push(...buildInsertStatements(entry.table, entry.rows as Record<string, unknown>[]));
+      }
+
+      chunks.push(
+        `SELECT setval(pg_get_serial_sequence('"users"', 'id'), COALESCE((SELECT MAX("id") FROM "users"), 1), true);`
+      );
+      chunks.push('COMMIT;');
+
+      const safeSlug = (req.tenant!.slug || 'workspace').replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
+      res.json({
+        data: {
+          filename: `${safeSlug}-supabase-migration.sql`,
+          totalRows,
+          sql: chunks.join('\n') + '\n',
+        },
+      });
+    } catch (err) {
+      console.error('Error exporting migration SQL:', err);
+      res.status(500).json({ error: 'Failed to export database migration SQL.' });
     }
   }
 );

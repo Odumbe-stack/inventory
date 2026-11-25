@@ -1,7 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 import { DecodedIdToken } from 'firebase-admin/auth';
 import { and, eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { getFirebaseAdminAuth } from '../lib/firebase-admin.ts';
+import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db } from '../db/index.ts';
 import { auditLogs, branches, tenantUsers, tenants, users } from '../db/schema.ts';
 import { PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from './rbac.ts';
@@ -32,17 +33,29 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 
   const token = authHeader.split('Bearer ')[1];
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.firebaseUser = decoded;
-    req.correlationId = (req.headers['x-correlation-id'] as string) || crypto.randomUUID();
+    let uid: string;
+    let email: string;
+    let fullName: string;
 
-    const email = decoded.email || `${decoded.uid}@users.local`;
-    const fullName = decoded.name || email.split('@')[0];
+    if (isServerSupabaseAuthConfigured) {
+      const verified = await verifySupabaseToken(token);
+      uid = verified.uid;
+      email = verified.email;
+      fullName = verified.name || email.split('@')[0];
+    } else {
+      const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
+      req.firebaseUser = decoded;
+      uid = decoded.uid;
+      email = decoded.email || `${decoded.uid}@users.local`;
+      fullName = decoded.name || email.split('@')[0];
+    }
+
+    req.correlationId = (req.headers['x-correlation-id'] as string) || crypto.randomUUID();
 
     const upserted = await db
       .insert(users)
       .values({
-        uid: decoded.uid,
+        uid,
         email,
         fullName,
       })

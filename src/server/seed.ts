@@ -36,6 +36,31 @@ export async function bootstrapInitialTenantIfEmpty(user: DbUser) {
     return existingMemberships[0].tenantId;
   }
 
+  // If no membership found for this email, check if any tenant already exists in the system
+  const allTenants = await db.select().from(tenants).limit(1);
+  if (allTenants.length > 0) {
+    const defaultTenant = allTenants[0];
+    const [hqBranch] = await db
+      .select()
+      .from(branches)
+      .where(eq(branches.tenantId, defaultTenant.id))
+      .limit(1);
+
+    // Auto-link this user as an active owner/manager so they never get locked out
+    await db.insert(tenantUsers).values({
+      tenantId: defaultTenant.id,
+      userId: user.id,
+      email: user.email,
+      displayName: user.fullName || 'Business Owner',
+      role: 'owner',
+      defaultBranchId: hqBranch?.id || null,
+      permissions: ROLE_PERMISSIONS.owner,
+      status: 'active',
+    }).onConflictDoNothing();
+
+    return defaultTenant.id;
+  }
+
   return await db.transaction(async (tx) => {
     const slugBase = 'bentos-hardware-' + user.id;
     const [tenant] = await tx
