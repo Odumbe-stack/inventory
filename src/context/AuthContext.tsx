@@ -65,7 +65,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         headers,
       });
 
-      const payload = await res.json().catch(() => ({}));
+      const text = await res.text();
+      let payload: any = {};
+      try {
+        payload = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error(`Server error (${res.status}): ${text.slice(0, 120)}`);
+      }
+
       if (!res.ok) {
         throw new Error(payload.error || `Request failed (${res.status})`);
       }
@@ -88,7 +95,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (rPrev) headers['X-Role-Preview'] = rPrev;
 
         const res = await fetch('/api/v1/me', { headers });
-        const json = await res.json();
+        const text = await res.text();
+        let json: any = {};
+        try {
+          json = text ? JSON.parse(text) : {};
+        } catch {
+          throw new Error(`Server error (${res.status}): ${text.slice(0, 120)}`);
+        }
+
         if (!res.ok) {
           throw new Error(json.error || 'Failed to load business profile.');
         }

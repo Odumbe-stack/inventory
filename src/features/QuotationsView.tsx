@@ -666,7 +666,14 @@ export function QuotationsView() {
                 {filteredQuotations.map((q) => (
                   <tr key={q.id} className="hover:bg-slate-50/70">
                     <td className="py-3 px-4 font-mono font-bold text-slate-900 whitespace-nowrap">
-                      {q.quoteNumber}
+                      <button
+                        type="button"
+                        onClick={() => setPreviewQuote(q)}
+                        className="text-teal-700 hover:text-teal-900 hover:underline text-left font-mono"
+                        title="Click to view quotation"
+                      >
+                        {q.quoteNumber}
+                      </button>
                     </td>
                     <td className="py-3 px-4">
                       <div className="font-medium text-slate-900">
@@ -701,10 +708,11 @@ export function QuotationsView() {
                         <button
                           type="button"
                           onClick={() => setPreviewQuote(q)}
-                          className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md"
-                          title="Preview / Print / Download PDF"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                          title="View quotation details, print or download PDF"
                         >
-                          <Eye className="w-3.5 h-3.5" />
+                          <Eye className="w-3 h-3 text-teal-700" />
+                          View
                         </button>
 
                         {canCreateOrEdit && (q.status === 'draft' || q.status === 'active') && (
