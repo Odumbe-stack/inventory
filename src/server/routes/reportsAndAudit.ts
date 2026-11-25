@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -439,3 +439,34 @@ reportsAndAuditRouter.get(
     }
   }
 );
+
+// Admin SQL Console
+reportsAndAuditRouter.post(
+  '/admin/sql-execute',
+  requireAuth,
+  requireTenantContext,
+  async (req: AuthRequest, res) => {
+    try {
+      if (req.membership?.role !== 'owner' && !req.dbUser?.isPlatformAdmin) {
+        return res.status(403).json({ error: 'Only business owners can execute raw SQL queries.' });
+      }
+      const { query } = req.body;
+      if (!query || typeof query !== 'string' || !query.trim()) {
+        return res.status(400).json({ error: 'SQL query is required.' });
+      }
+
+      const trimmed = query.trim();
+      const result = await db.execute(sql.raw(trimmed));
+      res.json({
+        data: {
+          rows: result.rows || [],
+          rowCount: result.rowCount ?? (result.rows ? result.rows.length : 0),
+          fields: result.fields ? result.fields.map((f: any) => f.name) : [],
+        },
+      });
+    } catch (err: unknown) {
+      res.status(400).json({ error: (err as Error)?.message || 'SQL execution failed.' });
+    }
+  }
+);
+
