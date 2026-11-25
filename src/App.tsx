@@ -17,7 +17,7 @@ import { ReportsView } from './features/ReportsView';
 import { AdminView } from './features/AdminView';
 
 function HimsWorkspace() {
-  const { firebaseUser, activeTenant, branches, loading, authError, signOut } = useAuth();
+  const { authUser, activeTenant, branches, loading, authError, signOut } = useAuth();
   const [activeNav, setActiveNav] = useState<NavSectionKey>('dashboard');
 
   if (loading) {
@@ -28,7 +28,7 @@ function HimsWorkspace() {
     );
   }
 
-  if (!firebaseUser) {
+  if (!authUser) {
     return <SignInScreen />;
   }
 

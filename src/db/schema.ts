@@ -13,7 +13,7 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
-// 1. Platform Users (linked to Firebase Auth UID)
+// 1. Platform Users (linked to Auth UID)
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),

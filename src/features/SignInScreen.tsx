@@ -3,7 +3,8 @@ import { useAuth } from '../context/AuthContext';
 import { ShieldCheck, Boxes, ShoppingCart, BarChart3 } from 'lucide-react';
 
 export function SignInScreen() {
-  const { authProvider, signInWithGoogle, signInWithEmail, signUpWithEmail, authError } = useAuth();
+  const { supabaseConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, authError } =
+    useAuth();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -87,10 +88,20 @@ export function SignInScreen() {
         <div className="lg:col-span-5 p-8 lg:p-10 flex flex-col justify-center bg-white">
           <h2 className="font-display text-xl font-bold text-slate-900">Sign in to your workspace</h2>
           <p className="text-sm text-slate-500 mt-2 leading-relaxed">
-            {authProvider === 'supabase'
-              ? 'Sign in with your Supabase account email or Google to access your hardware shop.'
-              : 'Authenticate with your Google account to access your hardware shop, inventory, and assigned counter permissions.'}
+            Sign in with your Supabase account email or Google to access your hardware shop,
+            inventory, and counter permissions.
           </p>
+
+          {!supabaseConfigured && (
+            <div className="mt-5 p-3.5 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-1.5">
+              <div className="font-semibold">Supabase Auth setup needed</div>
+              <p>
+                Add <span className="font-mono">SUPABASE_URL</span> and{' '}
+                <span className="font-mono">SUPABASE_ANON_KEY</span> (from Supabase Project
+                Settings → API) to your environment variables, then reload.
+              </p>
+            </div>
+          )}
 
           {authError && (
             <div className="mt-5 p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700">
@@ -104,88 +115,84 @@ export function SignInScreen() {
             </div>
           )}
 
-          {authProvider === 'supabase' && (
-            <form onSubmit={handleEmailSubmit} className="mt-5 space-y-3">
-              {mode === 'signup' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g., Fredrick Odumbe"
-                    className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
-                  />
-                </div>
-              )}
+          <form onSubmit={handleEmailSubmit} className="mt-5 space-y-3">
+            {mode === 'signup' && (
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
                 <input
-                  type="email"
+                  type="text"
                   required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@company.com"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g., Fredrick Odumbe"
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
-                />
-              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@company.com"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Minimum 6 characters"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={submitting || !supabaseConfigured}
+              className="w-full px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50"
+            >
+              {submitting
+                ? 'Please wait...'
+                : mode === 'signin'
+                  ? 'Sign in with Email'
+                  : 'Create Account'}
+            </button>
+            <div className="text-center">
               <button
-                type="submit"
-                disabled={submitting}
-                className="w-full px-4 py-2.5 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50"
+                type="button"
+                onClick={() => {
+                  setMode(mode === 'signin' ? 'signup' : 'signin');
+                  setInfoMessage(null);
+                }}
+                className="text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline"
               >
-                {submitting
-                  ? 'Please wait...'
-                  : mode === 'signin'
-                    ? 'Sign in with Email'
-                    : 'Create Account'}
+                {mode === 'signin'
+                  ? 'Need an account? Create one'
+                  : 'Already have an account? Sign in'}
               </button>
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode(mode === 'signin' ? 'signup' : 'signin');
-                    setInfoMessage(null);
-                  }}
-                  className="text-xs font-medium text-teal-700 hover:text-teal-800 hover:underline"
-                >
-                  {mode === 'signin'
-                    ? 'Need an account? Create one'
-                    : 'Already have an account? Sign in'}
-                </button>
-              </div>
-              <div className="relative py-2">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200" />
-                </div>
-                <div className="relative flex justify-center text-[11px] uppercase">
-                  <span className="bg-white px-2 text-slate-400">Or</span>
-                </div>
-              </div>
-            </form>
-          )}
+            </div>
+          </form>
+
+          <div className="relative py-3">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase">
+              <span className="bg-white px-2 text-slate-400">Or</span>
+            </div>
+          </div>
 
           <button
             type="button"
+            disabled={!supabaseConfigured}
             onClick={signInWithGoogle}
-            className={`${
-              authProvider === 'supabase'
-                ? 'w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors'
-                : 'mt-6 w-full inline-flex items-center justify-center gap-3 px-4 py-3 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2'
-            }`}
+            className="w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg transition-colors disabled:opacity-50"
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
               <path
@@ -193,7 +200,7 @@ export function SignInScreen() {
                 d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"
               />
             </svg>
-            Sign in with Google
+            Continue with Google (Supabase)
           </button>
 
           <p className="mt-6 text-xs text-slate-500 leading-relaxed">

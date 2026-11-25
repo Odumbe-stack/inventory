@@ -16,6 +16,24 @@ import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
 
 export const authAndTenantsRouter = Router();
 
+// GET /api/v1/auth/config - Public browser Supabase Auth configuration (never returns service role key)
+authAndTenantsRouter.get('/auth/config', (_req, res) => {
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supabaseAnonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
+  res.json({
+    data: {
+      configured: Boolean(supabaseUrl && supabaseAnonKey),
+      supabaseUrl,
+      supabaseAnonKey,
+    },
+  });
+});
+
 // GET /api/v1/me - Returns authenticated user, all tenant memberships, active tenant, branches, active shift
 authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   try {

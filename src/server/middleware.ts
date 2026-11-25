@@ -1,7 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { DecodedIdToken } from 'firebase-admin/auth';
 import { and, eq } from 'drizzle-orm';
-import { getFirebaseAdminAuth } from '../lib/firebase-admin.ts';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db } from '../db/index.ts';
 import { auditLogs, branches, tenantUsers, tenants, users } from '../db/schema.ts';
@@ -16,7 +14,6 @@ export interface DbUser {
 }
 
 export interface AuthRequest extends Request {
-  firebaseUser?: DecodedIdToken;
   dbUser?: DbUser;
   tenant?: typeof tenants.$inferSelect;
   membership?: typeof tenantUsers.$inferSelect;
@@ -26,6 +23,12 @@ export interface AuthRequest extends Request {
 }
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!isServerSupabaseAuthConfigured) {
+    return res.status(503).json({
+      error: 'Supabase Auth is not configured on the server. Set SUPABASE_URL and SUPABASE_ANON_KEY.',
+    });
+  }
+
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Missing or invalid authorization token.' });
@@ -33,22 +36,10 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 
   const token = authHeader.split('Bearer ')[1];
   try {
-    let uid: string;
-    let email: string;
-    let fullName: string;
-
-    if (isServerSupabaseAuthConfigured) {
-      const verified = await verifySupabaseToken(token);
-      uid = verified.uid;
-      email = verified.email;
-      fullName = verified.name || email.split('@')[0];
-    } else {
-      const decoded = await getFirebaseAdminAuth().verifyIdToken(token);
-      req.firebaseUser = decoded;
-      uid = decoded.uid;
-      email = decoded.email || `${decoded.uid}@users.local`;
-      fullName = decoded.name || email.split('@')[0];
-    }
+    const verified = await verifySupabaseToken(token);
+    const uid = verified.uid;
+    const email = verified.email;
+    const fullName = verified.name || email.split('@')[0];
 
     req.correlationId = (req.headers['x-correlation-id'] as string) || crypto.randomUUID();
 
