@@ -1,0 +1,175 @@
+import type { Request, Response, NextFunction } from 'express';
+import { DecodedIdToken } from 'firebase-admin/auth';
+import { and, eq } from 'drizzle-orm';
+import { adminAuth } from '../lib/firebase-admin.ts';
+import { db } from '../db/index.ts';
+import { auditLogs, branches, tenantUsers, tenants, users } from '../db/schema.ts';
+import { PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from './rbac.ts';
+
+export interface DbUser {
+  id: number;
+  uid: string;
+  email: string;
+  fullName: string | null;
+  isPlatformAdmin: boolean;
+}
+
+export interface AuthRequest extends Request {
+  firebaseUser?: DecodedIdToken;
+  dbUser?: DbUser;
+  tenant?: typeof tenants.$inferSelect;
+  membership?: typeof tenantUsers.$inferSelect;
+  effectiveRole?: string;
+  permissions?: PermissionKey[];
+  correlationId?: string;
+}
+
+export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Missing or invalid authorization token.' });
+  }
+
+  const token = authHeader.split('Bearer ')[1];
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    req.firebaseUser = decoded;
+    req.correlationId = (req.headers['x-correlation-id'] as string) || crypto.randomUUID();
+
+    const email = decoded.email || `${decoded.uid}@users.local`;
+    const fullName = decoded.name || email.split('@')[0];
+
+    const upserted = await db
+      .insert(users)
+      .values({
+        uid: decoded.uid,
+        email,
+        fullName,
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          email,
+          fullName,
+        },
+      })
+      .returning();
+
+    req.dbUser = upserted[0];
+
+    // Link any pending tenant_users invitations matching this email
+    await db
+      .update(tenantUsers)
+      .set({ userId: req.dbUser.id })
+      .where(and(eq(tenantUsers.email, email), eq(tenantUsers.status, 'active')));
+
+    next();
+  } catch (err) {
+    console.error('Authentication verification failed:', err);
+    return res.status(401).json({ error: 'Authentication expired or invalid.' });
+  }
+}
+
+export async function requireTenantContext(req: AuthRequest, res: Response, next: NextFunction) {
+  if (!req.dbUser) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+
+  try {
+    const requestedTenantId = req.headers['x-tenant-id'] as string | undefined;
+
+    // Fetch all active memberships for this user (by userId or email)
+    const memberships = await db
+      .select()
+      .from(tenantUsers)
+      .where(and(eq(tenantUsers.email, req.dbUser.email), eq(tenantUsers.status, 'active')));
+
+    if (memberships.length === 0) {
+      return res.status(403).json({ error: 'No active business membership found.' });
+    }
+
+    let selectedMembership = memberships[0];
+    if (requestedTenantId) {
+      const matched = memberships.find((m) => m.tenantId === requestedTenantId);
+      if (!matched) {
+        return res.status(403).json({ error: 'Access denied for the requested business tenant.' });
+      }
+      selectedMembership = matched;
+    }
+
+    const [tenant] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, selectedMembership.tenantId));
+
+    if (!tenant || tenant.status !== 'active') {
+      return res.status(403).json({ error: 'Business account is inactive or unavailable.' });
+    }
+
+    req.tenant = tenant;
+    req.membership = selectedMembership;
+
+    // If an Owner uses role-preview header to test lower-privilege UX, only allow narrowing permissions
+    const previewRole = req.headers['x-role-preview'] as string | undefined;
+    if (
+      selectedMembership.role === 'owner' &&
+      previewRole &&
+      previewRole in ROLE_PERMISSIONS
+    ) {
+      req.effectiveRole = previewRole;
+      req.permissions = ROLE_PERMISSIONS[previewRole as RoleKey];
+    } else {
+      req.effectiveRole = selectedMembership.role;
+      req.permissions = resolveEffectivePermissions(
+        selectedMembership.role,
+        selectedMembership.permissions
+      );
+    }
+
+    next();
+  } catch (err) {
+    console.error('Tenant resolution failed:', err);
+    return res.status(500).json({ error: 'Failed to resolve business context.' });
+  }
+}
+
+export function requirePermission(permission: PermissionKey) {
+  return async (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.permissions || !req.tenant || !req.dbUser) {
+      return res.status(403).json({ error: 'Forbidden.' });
+    }
+    if (!req.permissions.includes(permission)) {
+      // Log security denial to audit_logs
+      try {
+        await db.insert(auditLogs).values({
+          tenantId: req.tenant.id,
+          actorUserId: req.dbUser.id,
+          actorEmail: req.dbUser.email,
+          action: 'PERMISSION_DENIED',
+          entityType: 'security',
+          entityId: permission,
+          correlationId: req.correlationId || null,
+          summary: {
+            attemptedRoute: req.originalUrl,
+            method: req.method,
+            effectiveRole: req.effectiveRole,
+          },
+        });
+      } catch (auditErr) {
+        console.error('Failed to record permission denial audit log:', auditErr);
+      }
+      return res.status(403).json({
+        error: `Permission denied: requires '${permission}'.`,
+      });
+    }
+    next();
+  };
+}
+
+export async function verifyBranchBelongsToTenant(tenantId: string, branchId: string) {
+  const [branch] = await db
+    .select()
+    .from(branches)
+    .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)));
+  return branch || null;
+}

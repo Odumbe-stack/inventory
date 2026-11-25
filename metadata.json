@@ -1,0 +1,6 @@
+{
+  "name": "HIMS — Hardware Inventory Management System",
+  "description": "Commercial multi-tenant hardware retail POS, unit-conversion inventory ledger, purchasing, customer credit, and financial reporting platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

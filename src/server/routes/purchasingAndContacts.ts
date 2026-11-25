@@ -1,0 +1,728 @@
+import { Router } from 'express';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from '../../db/index.ts';
+import {
+  auditLogs,
+  branches,
+  customers,
+  expenses,
+  goodsReceiptItems,
+  goodsReceipts,
+  inventoryBalances,
+  payments,
+  products,
+  productUnits,
+  purchaseOrderItems,
+  purchaseOrders,
+  sales,
+  stockMovements,
+  supplierPayments,
+  suppliers,
+  unitsOfMeasure,
+} from '../../db/schema.ts';
+import { fromCents, fromMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
+
+export const purchasingAndContactsRouter = Router();
+
+// --- SUPPLIERS ---
+purchasingAndContactsRouter.get('/suppliers', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenant!.id;
+    const rows = await db
+      .select()
+      .from(suppliers)
+      .where(eq(suppliers.tenantId, tenantId))
+      .orderBy(suppliers.name);
+
+    const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId));
+    const spays = await db.select().from(supplierPayments).where(eq(supplierPayments.tenantId, tenantId));
+
+    const enriched = rows.map((sup) => {
+      const supPOs = pos.filter((p) => p.supplierId === sup.id);
+      const totalReceivedCents = supPOs.reduce((acc, p) => acc + toCents(p.receivedAmount), 0);
+      const totalPaidCents = spays
+        .filter((sp) => sp.supplierId === sup.id)
+        .reduce((acc, sp) => acc + toCents(sp.amount), 0);
+      const initialPaidFromSeed = supPOs.reduce((acc, p) => acc + toCents(p.paidAmount), 0);
+      const effectivePaid = Math.max(totalPaidCents, initialPaidFromSeed);
+      return {
+        ...sup,
+        totalOrdered: fromCents(supPOs.reduce((acc, p) => acc + toCents(p.totalAmount), 0)),
+        totalReceivedValue: fromCents(totalReceivedCents),
+        totalPaid: fromCents(effectivePaid),
+        outstandingBalance: fromCents(Math.max(0, totalReceivedCents - effectivePaid)),
+      };
+    });
+
+    res.json({ data: enriched });
+  } catch (err) {
+    console.error('Error listing suppliers:', err);
+    res.status(500).json({ error: 'Failed to load suppliers.' });
+  }
+});
+
+purchasingAndContactsRouter.post(
+  '/suppliers',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const { name, contactPerson, phone, email, taxPin, paymentTerms, address, notes } = req.body;
+      if (!name?.trim()) return res.status(400).json({ error: 'Supplier name is required.' });
+
+      const [created] = await db
+        .insert(suppliers)
+        .values({
+          tenantId: req.tenant!.id,
+          name: name.trim(),
+          contactPerson: contactPerson?.trim() || null,
+          phone: phone?.trim() || null,
+          email: email?.trim() || null,
+          taxPin: taxPin?.trim() || null,
+          paymentTerms: paymentTerms?.trim() || 'Net 30',
+          address: address?.trim() || null,
+          notes: notes?.trim() || null,
+        })
+        .returning();
+
+      res.status(201).json({ data: created });
+    } catch (err) {
+      console.error('Error creating supplier:', err);
+      res.status(500).json({ error: 'Failed to create supplier.' });
+    }
+  }
+);
+
+// --- PURCHASE ORDERS & GOODS RECEIVING ---
+purchasingAndContactsRouter.get('/purchase-orders', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenant!.id;
+    const poRows = await db
+      .select()
+      .from(purchaseOrders)
+      .where(eq(purchaseOrders.tenantId, tenantId))
+      .orderBy(desc(purchaseOrders.createdAt));
+
+    const poItems = await db.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.tenantId, tenantId));
+    const receipts = await db.select().from(goodsReceipts).where(eq(goodsReceipts.tenantId, tenantId));
+    const supRows = await db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId));
+    const brRows = await db.select().from(branches).where(eq(branches.tenantId, tenantId));
+    const prodRows = await db.select().from(products).where(eq(products.tenantId, tenantId));
+    const uomRows = await db.select().from(unitsOfMeasure).where(eq(unitsOfMeasure.tenantId, tenantId));
+
+    const supMap = new Map(supRows.map((s) => [s.id, s]));
+    const brMap = new Map(brRows.map((b) => [b.id, b]));
+    const pMap = new Map(prodRows.map((p) => [p.id, p]));
+    const uMap = new Map(uomRows.map((u) => [u.id, u]));
+
+    const enriched = poRows.map((po) => ({
+      ...po,
+      supplier: supMap.get(po.supplierId) || null,
+      branch: brMap.get(po.branchId) || null,
+      items: poItems
+        .filter((i) => i.purchaseOrderId === po.id)
+        .map((i) => ({
+          ...i,
+          product: pMap.get(i.productId) || null,
+          unit: uMap.get(i.unitId) || null,
+        })),
+      receipts: receipts.filter((r) => r.purchaseOrderId === po.id),
+    }));
+
+    res.json({ data: enriched });
+  } catch (err) {
+    console.error('Error listing POs:', err);
+    res.status(500).json({ error: 'Failed to load purchase orders.' });
+  }
+});
+
+purchasingAndContactsRouter.post(
+  '/purchase-orders',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const { branchId, supplierId, invoiceNumber, notes, items } = req.body;
+
+      if (!branchId || !supplierId || !Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'Branch, supplier, and at least one order item are required.' });
+      }
+
+      const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
+      if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+
+      const [sup] = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.tenantId, tenantId)));
+      if (!sup) return res.status(404).json({ error: 'Supplier not found.' });
+
+      const created = await db.transaction(async (tx) => {
+        let totalAmountCents = 0;
+        const prepared = [];
+
+        for (const item of items) {
+          const qtyMilli = toMilli(item.orderedQty);
+          const unitCostCents = toCents(item.unitCost);
+          if (qtyMilli <= 0 || unitCostCents < 0) {
+            throw new Error('INVALID_PO_LINE');
+          }
+          const lineTotalCents = multiplyQtyByMoney(qtyMilli, unitCostCents);
+          totalAmountCents += lineTotalCents;
+          prepared.push({
+            productId: item.productId,
+            unitId: item.unitId,
+            orderedQty: fromMilli(qtyMilli),
+            unitCost: fromCents(unitCostCents),
+            lineTotal: fromCents(lineTotalCents),
+          });
+        }
+
+        const countRes = await tx
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(purchaseOrders)
+          .where(eq(purchaseOrders.tenantId, tenantId));
+        const seq = Number(countRes[0]?.count || 0) + 1;
+        const poNumber = `PO-2026-${String(seq).padStart(4, '0')}`;
+
+        const [po] = await tx
+          .insert(purchaseOrders)
+          .values({
+            tenantId,
+            branchId,
+            supplierId,
+            poNumber,
+            status: 'open',
+            totalAmount: fromCents(totalAmountCents),
+            invoiceNumber: invoiceNumber?.trim() || null,
+            notes: notes?.trim() || null,
+            createdBy: req.dbUser!.id,
+          })
+          .returning();
+
+        for (const line of prepared) {
+          await tx.insert(purchaseOrderItems).values({
+            tenantId,
+            purchaseOrderId: po.id,
+            ...line,
+          });
+        }
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'PURCHASE_ORDER_CREATED',
+          entityType: 'purchase_order',
+          entityId: po.id,
+          summary: { poNumber, supplier: sup.name, totalAmount: po.totalAmount },
+        });
+
+        return po;
+      });
+
+      res.status(201).json({ data: created });
+    } catch (err: unknown) {
+      if ((err as Error)?.message === 'INVALID_PO_LINE') {
+        return res.status(422).json({ error: 'Ordered quantity must be positive and unit cost non-negative.' });
+      }
+      console.error('Error creating PO:', err);
+      res.status(500).json({ error: 'Failed to create purchase order.' });
+    }
+  }
+);
+
+// POST /api/v1/purchase-orders/:id/receipts - Record Goods Receipt (supports partial receipts & unit conversions)
+purchasingAndContactsRouter.post(
+  '/purchase-orders/:id/receipts',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:receive'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const poId = req.params.id;
+      const { notes, invoiceNumber, items } = req.body;
+
+      if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'At least one received item line is required.' });
+      }
+
+      const result = await db.transaction(async (tx) => {
+        const [po] = await tx
+          .select()
+          .from(purchaseOrders)
+          .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)));
+        if (!po) throw new Error('PO_NOT_FOUND');
+        if (po.status === 'received' || po.status === 'cancelled') {
+          throw new Error('PO_CLOSED');
+        }
+
+        const poItems = await tx
+          .select()
+          .from(purchaseOrderItems)
+          .where(eq(purchaseOrderItems.purchaseOrderId, po.id));
+        const poItemMap = new Map(poItems.map((i) => [i.id, i]));
+
+        const countRes = await tx
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(goodsReceipts)
+          .where(eq(goodsReceipts.tenantId, tenantId));
+        const seq = Number(countRes[0]?.count || 0) + 1;
+        const receiptNo = `GRN-2026-${String(seq).padStart(4, '0')}`;
+
+        const [grn] = await tx
+          .insert(goodsReceipts)
+          .values({
+            tenantId,
+            branchId: po.branchId,
+            purchaseOrderId: po.id,
+            receiptNo,
+            notes: notes?.trim() || null,
+            receivedBy: req.dbUser!.id,
+          })
+          .returning();
+
+        let addedValueCents = 0;
+
+        for (const line of items) {
+          const poItem = poItemMap.get(line.poItemId);
+          if (!poItem) throw new Error('PO_ITEM_NOT_FOUND');
+
+          const acceptedMilli = Math.max(0, toMilli(line.acceptedQty));
+          const rejectedMilli = Math.max(0, toMilli(line.rejectedQty || 0));
+          const remainingMilli = toMilli(poItem.orderedQty) - toMilli(poItem.receivedQty);
+
+          if (acceptedMilli === 0 && rejectedMilli === 0) continue;
+          if (acceptedMilli > remainingMilli) {
+            throw new Error('RECEIPT_EXCEEDS_ORDERED');
+          }
+
+          // Lookup product_unit factor (e.g. 1 roll = 100 metres -> T-009!)
+          const [prodUnit] = await tx
+            .select()
+            .from(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, poItem.productId),
+                eq(productUnits.unitId, poItem.unitId)
+              )
+            );
+          const factorMilli = prodUnit ? toMilli(prodUnit.baseFactor) : 1000;
+          const baseQtyAddedMilli = multiplyQtyByFactor(acceptedMilli, factorMilli);
+
+          await tx.insert(goodsReceiptItems).values({
+            tenantId,
+            goodsReceiptId: grn.id,
+            poItemId: poItem.id,
+            productId: poItem.productId,
+            unitId: poItem.unitId,
+            acceptedQty: fromMilli(acceptedMilli),
+            rejectedQty: fromMilli(rejectedMilli),
+            baseQtyAdded: fromMilli(baseQtyAddedMilli),
+          });
+
+          // Only accepted quantities increase sellable stock
+          if (baseQtyAddedMilli > 0) {
+            let [bal] = await tx
+              .select()
+              .from(inventoryBalances)
+              .where(
+                and(
+                  eq(inventoryBalances.tenantId, tenantId),
+                  eq(inventoryBalances.branchId, po.branchId),
+                  eq(inventoryBalances.productId, poItem.productId)
+                )
+              );
+
+            if (!bal) {
+              [bal] = await tx
+                .insert(inventoryBalances)
+                .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.000' })
+                .returning();
+            }
+
+            const newQtyMilli = toMilli(bal.quantity) + baseQtyAddedMilli;
+            await tx
+              .update(inventoryBalances)
+              .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
+              .where(eq(inventoryBalances.id, bal.id));
+
+            await tx.insert(stockMovements).values({
+              tenantId,
+              branchId: po.branchId,
+              productId: poItem.productId,
+              quantityDelta: fromMilli(baseQtyAddedMilli),
+              balanceAfter: fromMilli(newQtyMilli),
+              movementType: 'purchase_receipt',
+              sourceType: 'goods_receipt',
+              sourceId: grn.id,
+              reason: `Goods Receipt ${receiptNo} for ${po.poNumber}`,
+              actorUserId: req.dbUser!.id,
+            });
+
+            // Update purchase_order_item receivedQty
+            const nextReceivedMilli = toMilli(poItem.receivedQty) + acceptedMilli;
+            await tx
+              .update(purchaseOrderItems)
+              .set({ receivedQty: fromMilli(nextReceivedMilli) })
+              .where(eq(purchaseOrderItems.id, poItem.id));
+
+            addedValueCents += multiplyQtyByMoney(acceptedMilli, toCents(poItem.unitCost));
+          }
+        }
+
+        // Recompute PO status
+        const updatedItems = await tx
+          .select()
+          .from(purchaseOrderItems)
+          .where(eq(purchaseOrderItems.purchaseOrderId, po.id));
+
+        const allReceived = updatedItems.every(
+          (i) => toMilli(i.receivedQty) >= toMilli(i.orderedQty)
+        );
+        const anyReceived = updatedItems.some((i) => toMilli(i.receivedQty) > 0);
+        const nextStatus = allReceived ? 'received' : anyReceived ? 'partial' : 'open';
+
+        await tx
+          .update(purchaseOrders)
+          .set({
+            status: nextStatus,
+            receivedAmount: fromCents(toCents(po.receivedAmount) + addedValueCents),
+            invoiceNumber: invoiceNumber?.trim() || po.invoiceNumber,
+          })
+          .where(eq(purchaseOrders.id, po.id));
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId: po.branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'GOODS_RECEIPT_POSTED',
+          entityType: 'goods_receipt',
+          entityId: grn.id,
+          summary: {
+            receiptNo,
+            poNumber: po.poNumber,
+            newPoStatus: nextStatus,
+            receivedValueAdded: fromCents(addedValueCents),
+          },
+        });
+
+        return grn;
+      });
+
+      res.status(201).json({ data: result });
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message;
+      if (msg === 'PO_NOT_FOUND' || msg === 'PO_ITEM_NOT_FOUND') {
+        return res.status(404).json({ error: 'Purchase order or line item not found.' });
+      }
+      if (msg === 'PO_CLOSED') {
+        return res.status(409).json({ error: 'Purchase order is already fully received or cancelled.' });
+      }
+      if (msg === 'RECEIPT_EXCEEDS_ORDERED') {
+        return res.status(422).json({ error: 'Accepted quantity cannot exceed remaining ordered quantity.' });
+      }
+      console.error('Error recording goods receipt:', err);
+      res.status(500).json({ error: 'Failed to record goods receipt.' });
+    }
+  }
+);
+
+// POST /api/v1/supplier-payments
+purchasingAndContactsRouter.post(
+  '/supplier-payments',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const { supplierId, purchaseOrderId, amount, method = 'bank_transfer', reference, notes } = req.body;
+      const amtCents = toCents(amount);
+
+      if (!supplierId || amtCents <= 0) {
+        return res.status(400).json({ error: 'Supplier and positive payment amount are required.' });
+      }
+
+      const [sup] = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.id, supplierId), eq(suppliers.tenantId, tenantId)));
+      if (!sup) return res.status(404).json({ error: 'Supplier not found.' });
+
+      const payment = await db.transaction(async (tx) => {
+        const [sp] = await tx
+          .insert(supplierPayments)
+          .values({
+            tenantId,
+            supplierId,
+            purchaseOrderId: purchaseOrderId || null,
+            amount: fromCents(amtCents),
+            method,
+            reference: reference?.trim() || null,
+            notes: notes?.trim() || null,
+            paidBy: req.dbUser!.id,
+          })
+          .returning();
+
+        if (purchaseOrderId) {
+          const [po] = await tx
+            .select()
+            .from(purchaseOrders)
+            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)));
+          if (po) {
+            await tx
+              .update(purchaseOrders)
+              .set({ paidAmount: fromCents(toCents(po.paidAmount) + amtCents) })
+              .where(eq(purchaseOrders.id, po.id));
+          }
+        }
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SUPPLIER_PAYMENT_RECORDED',
+          entityType: 'supplier_payment',
+          entityId: sp.id,
+          summary: { supplier: sup.name, amount: sp.amount, method },
+        });
+
+        return sp;
+      });
+
+      res.status(201).json({ data: payment });
+    } catch (err) {
+      console.error('Error recording supplier payment:', err);
+      res.status(500).json({ error: 'Failed to record supplier payment.' });
+    }
+  }
+);
+
+// --- CUSTOMERS & CREDIT ---
+purchasingAndContactsRouter.get('/customers', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenant!.id;
+    const custRows = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.tenantId, tenantId))
+      .orderBy(customers.name);
+
+    const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
+    const allRepayments = await db
+      .select()
+      .from(payments)
+      .where(and(eq(payments.tenantId, tenantId), eq(payments.paymentType, 'credit_repayment')));
+
+    const enriched = custRows.map((c) => {
+      const custSales = allSales.filter((s) => s.customerId === c.id);
+      const totalSpendCents = custSales.reduce((acc, s) => acc + toCents(s.grandTotal), 0);
+      const totalCreditIncurredCents = custSales.reduce((acc, s) => acc + toCents(s.balanceDue), 0);
+      const totalRepaidCents = allRepayments
+        .filter((p) => p.customerId === c.id)
+        .reduce((acc, p) => acc + toCents(p.amount), 0);
+      const outstandingCents = Math.max(0, totalCreditIncurredCents - totalRepaidCents);
+
+      return {
+        ...c,
+        salesCount: custSales.length,
+        totalSpend: fromCents(totalSpendCents),
+        outstandingBalance: fromCents(outstandingCents),
+      };
+    });
+
+    res.json({ data: enriched });
+  } catch (err) {
+    console.error('Error listing customers:', err);
+    res.status(500).json({ error: 'Failed to load customers.' });
+  }
+});
+
+purchasingAndContactsRouter.post(
+  '/customers',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('customers:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const { name, phone, email, address, creditLimit = '0.00', allowCredit = false } = req.body;
+      if (!name?.trim()) return res.status(400).json({ error: 'Customer name is required.' });
+
+      if (allowCredit && !req.permissions!.includes('customers:credit')) {
+        return res.status(403).json({ error: 'Your role cannot authorize customer credit settings.' });
+      }
+
+      const [created] = await db
+        .insert(customers)
+        .values({
+          tenantId: req.tenant!.id,
+          name: name.trim(),
+          phone: phone?.trim() || null,
+          email: email?.trim() || null,
+          address: address?.trim() || null,
+          creditLimit: fromCents(Math.max(0, toCents(creditLimit))),
+          allowCredit: Boolean(allowCredit),
+        })
+        .returning();
+
+      res.status(201).json({ data: created });
+    } catch (err) {
+      console.error('Error creating customer:', err);
+      res.status(500).json({ error: 'Failed to create customer.' });
+    }
+  }
+);
+
+purchasingAndContactsRouter.post(
+  '/customers/:id/payments',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('customers:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const customerId = req.params.id;
+      const { amount, method = 'mpesa', providerReference } = req.body;
+      const amtCents = toCents(amount);
+      if (amtCents <= 0) return res.status(400).json({ error: 'Payment amount must be positive.' });
+
+      const [cust] = await db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)));
+      if (!cust) return res.status(404).json({ error: 'Customer not found.' });
+
+      const [pay] = await db
+        .insert(payments)
+        .values({
+          tenantId,
+          customerId: cust.id,
+          method,
+          amount: fromCents(amtCents),
+          status: 'settled',
+          paymentType: 'credit_repayment',
+          providerReference: providerReference?.trim() || null,
+          createdBy: req.dbUser!.id,
+        })
+        .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'CUSTOMER_CREDIT_REPAYMENT',
+        entityType: 'customer',
+        entityId: cust.id,
+        summary: { customer: cust.name, amount: pay.amount, method },
+      });
+
+      res.status(201).json({ data: pay });
+    } catch (err) {
+      console.error('Error recording customer payment:', err);
+      res.status(500).json({ error: 'Failed to record customer payment.' });
+    }
+  }
+);
+
+// --- EXPENSES ---
+purchasingAndContactsRouter.get('/expenses', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenant!.id;
+    const rows = await db
+      .select({
+        expense: expenses,
+        branchName: branches.name,
+        branchCode: branches.code,
+      })
+      .from(expenses)
+      .innerJoin(branches, eq(expenses.branchId, branches.id))
+      .where(eq(expenses.tenantId, tenantId))
+      .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
+
+    res.json({
+      data: rows.map((r) => ({ ...r.expense, branchName: r.branchName, branchCode: r.branchCode })),
+    });
+  } catch (err) {
+    console.error('Error listing expenses:', err);
+    res.status(500).json({ error: 'Failed to load expenses.' });
+  }
+});
+
+purchasingAndContactsRouter.post(
+  '/expenses',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('expenses:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const { branchId, category, payee, amount, paymentMethod = 'cash', expenseDate, description, attachmentRef } = req.body;
+      const amtCents = toCents(amount);
+
+      if (!branchId || !category?.trim() || !payee?.trim() || amtCents <= 0 || !expenseDate) {
+        return res.status(400).json({ error: 'Branch, category, payee, positive amount, and date are required.' });
+      }
+
+      const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
+      if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+
+      const [created] = await db
+        .insert(expenses)
+        .values({
+          tenantId,
+          branchId,
+          category: category.trim(),
+          payee: payee.trim(),
+          amount: fromCents(amtCents),
+          paymentMethod,
+          expenseDate,
+          description: description?.trim() || null,
+          attachmentRef: attachmentRef?.trim() || null,
+          recordedBy: req.dbUser!.id,
+        })
+        .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId,
+        branchId,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'EXPENSE_RECORDED',
+        entityType: 'expense',
+        entityId: created.id,
+        summary: { category: created.category, payee: created.payee, amount: created.amount },
+      });
+
+      res.status(201).json({ data: created });
+    } catch (err) {
+      console.error('Error creating expense:', err);
+      res.status(500).json({ error: 'Failed to record expense.' });
+    }
+  }
+);
+
+// --- PAYMENTS LEDGER ---
+purchasingAndContactsRouter.get('/payments', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenant!.id;
+    const rows = await db
+      .select()
+      .from(payments)
+      .where(eq(payments.tenantId, tenantId))
+      .orderBy(desc(payments.createdAt))
+      .limit(200);
+    res.json({ data: rows });
+  } catch (err) {
+    console.error('Error listing payments:', err);
+    res.status(500).json({ error: 'Failed to load payment records.' });
+  }
+});
