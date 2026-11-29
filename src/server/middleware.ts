@@ -34,12 +34,27 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     return res.status(401).json({ error: 'Missing or invalid authorization token.' });
   }
 
-  const token = authHeader.split('Bearer ')[1];
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Missing or invalid authorization token.' });
+  }
+
+  // Verify the Supabase token separately from database work. A database
+  // outage must never be reported to the browser as an expired login.
+  let verified: Awaited<ReturnType<typeof verifySupabaseToken>>;
   try {
-    const verified = await verifySupabaseToken(token);
-    const uid = verified.uid;
-    const email = verified.email;
-    const fullName = verified.name || email.split('@')[0];
+    verified = await verifySupabaseToken(token);
+  } catch (err) {
+    console.warn(
+      '[Auth] Supabase access-token verification failed:',
+      err instanceof Error ? err.message : 'Unknown verification error'
+    );
+    return res.status(401).json({ error: 'Authentication expired or invalid.' });
+  }
+
+  try {
+    const { uid, email, name } = verified;
+    const fullName = name || email.split('@')[0];
 
     req.correlationId = (req.headers['x-correlation-id'] as string) || crypto.randomUUID();
 
@@ -61,16 +76,25 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 
     req.dbUser = upserted[0];
 
+    if (!req.dbUser) {
+      throw new Error('User upsert did not return a database user.');
+    }
+
     // Link any pending tenant_users invitations matching this email
     await db
       .update(tenantUsers)
       .set({ userId: req.dbUser.id })
       .where(and(eq(tenantUsers.email, email), eq(tenantUsers.status, 'active')));
 
-    next();
+    return next();
   } catch (err) {
-    console.error('Authentication verification failed:', err);
-    return res.status(401).json({ error: 'Authentication expired or invalid.' });
+    console.error(
+      '[Auth] Supabase token was valid, but loading the application user failed:',
+      err
+    );
+    return res.status(500).json({
+      error: 'Your login is valid, but the business database could not load your user profile. Please try again later.',
+    });
   }
 }
 
