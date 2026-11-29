@@ -4,6 +4,7 @@ import {
   Delete,
   Download,
   Image as ImageIcon,
+  Lock,
   Plus,
   Printer,
   Sparkles,
@@ -16,7 +17,7 @@ import { useToast } from '../components/ui/Toast';
 import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
 import { fetchProductImageViaAi, uploadProductImage } from '../utils/imageUpload';
 import { downloadQuotationPdf, printElementById } from '../utils/printReceipt';
-import type { CashierShift, Category, Customer, Product, Sale, UnitOfMeasure } from '../types/hims';
+import type { CashierShift, Category, Customer, NextShiftFloatInfo, Product, Sale, UnitOfMeasure } from '../types/hims';
 
 export interface PosCartLine {
   lineId: string;
@@ -591,6 +592,10 @@ export function QuickProductModal({
   const [uploadingImage, setUploadingImage] = useState(false);
   const [fetchingAiImage, setFetchingAiImage] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [hasAltUnit, setHasAltUnit] = useState(false);
+  const [altUnitId, setAltUnitId] = useState('');
+  const [altBaseFactor, setAltBaseFactor] = useState('1');
+  const [altSellingPrice, setAltSellingPrice] = useState('');
 
   useEffect(() => {
     if (open && !baseUnitId && units.length > 0) {
@@ -646,6 +651,16 @@ export function QuickProductModal({
           .toUpperCase()
           .replace(/[^A-Z0-9]+/g, '')
           .slice(0, 6)}-${String(Date.now()).slice(-4)}`;
+      const altUnitsPayload =
+        hasAltUnit && altUnitId && altUnitId !== baseUnitId && Number(altBaseFactor) > 0
+          ? [
+              {
+                unitId: altUnitId,
+                baseFactor: Number(altBaseFactor).toFixed(3),
+                sellingPrice: Number(altSellingPrice || Number(sellingPrice) * Number(altBaseFactor)).toFixed(2),
+              },
+            ]
+          : [];
       const res = await apiFetch<{ data: Product }>('/products', {
         method: 'POST',
         body: JSON.stringify({
@@ -658,6 +673,7 @@ export function QuickProductModal({
           reorderThreshold: '5.000',
           imageUrl,
           taxable: true,
+          altUnits: altUnitsPayload,
           openingStock: activeBranchId
             ? [{ branchId: activeBranchId, quantity: Number(openingQty || 0).toFixed(3) }]
             : [],
@@ -668,6 +684,10 @@ export function QuickProductModal({
       setSku('');
       setSellingPrice('');
       setImageUrl(null);
+      setHasAltUnit(false);
+      setAltUnitId('');
+      setAltBaseFactor('1');
+      setAltSellingPrice('');
       await onCreated(res.data);
       onClose();
     } catch (err: unknown) {
@@ -676,6 +696,9 @@ export function QuickProductModal({
       setSaving(false);
     }
   };
+
+  const baseUnitCode = units.find((u) => u.id === baseUnitId)?.code || 'BASE';
+  const altUnitOptions = units.filter((u) => u.id !== baseUnitId);
 
   return (
     <Modal open={open} onClose={onClose} title="Quick Add Hardware Product" maxWidth="max-w-md">
@@ -704,11 +727,15 @@ export function QuickProductModal({
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Unit *</label>
+            <label className="block font-medium text-slate-700 mb-1">Base Unit *</label>
             <select
               required
               value={baseUnitId}
-              onChange={(e) => setBaseUnitId(e.target.value)}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setBaseUnitId(nextId);
+                if (altUnitId === nextId) setAltUnitId('');
+              }}
               className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs"
             >
               {units.map((u) => (
@@ -769,6 +796,70 @@ export function QuickProductModal({
               </option>
             ))}
           </select>
+        </div>
+        <div className="border border-slate-200 rounded-lg p-2.5 bg-slate-50/70 space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={hasAltUnit}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setHasAltUnit(checked);
+                  if (checked && !altUnitId && altUnitOptions[0]) {
+                    setAltUnitId(altUnitOptions[0].id);
+                  }
+                }}
+                className="rounded border-slate-300 text-teal-700"
+              />
+              Also sell in a convertible unit (e.g. Box, Roll, Pack)
+            </label>
+          </div>
+          {hasAltUnit && (
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">Alt Unit</label>
+                <select
+                  value={altUnitId}
+                  onChange={(e) => setAltUnitId(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
+                >
+                  {altUnitOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.code}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">Qty in {baseUnitCode}</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  value={altBaseFactor}
+                  onChange={(e) => setAltBaseFactor(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">Unit Price</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder={
+                    sellingPrice && Number(altBaseFactor) > 0
+                      ? (Number(sellingPrice) * Number(altBaseFactor)).toFixed(2)
+                      : '0.00'
+                  }
+                  value={altSellingPrice}
+                  onChange={(e) => setAltSellingPrice(e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
+                />
+              </div>
+            </div>
+          )}
         </div>
         <div className="flex items-center justify-between gap-3 p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1272,7 +1363,11 @@ interface RegisterShiftModalProps {
   initialAction: 'details' | 'close';
   onClose: () => void;
   currentShift: CashierShift | undefined;
+  branchOpenRegister?: CashierShift;
+  currentUserId?: number;
+  canManageRegister: boolean;
   activeBranchId: string;
+  nextShiftFloat?: NextShiftFloatInfo;
   currency: string;
   timezone: string;
   apiFetch: <T>(path: string, opts?: RequestInit) => Promise<T>;
@@ -1285,7 +1380,11 @@ export function RegisterShiftModal({
   initialAction,
   onClose,
   currentShift,
+  branchOpenRegister,
+  currentUserId,
+  canManageRegister,
   activeBranchId,
+  nextShiftFloat,
   currency,
   timezone,
   apiFetch,
@@ -1294,53 +1393,83 @@ export function RegisterShiftModal({
 }: RegisterShiftModalProps) {
   const [openingFloat, setOpeningFloat] = useState('5000.00');
   const [countedCash, setCountedCash] = useState('');
+  const [cashSubmitted, setCashSubmitted] = useState('0.00');
+  const [submittedTo, setSubmittedTo] = useState('');
   const [varianceNotes, setVarianceNotes] = useState('');
   const [busy, setBusy] = useState(false);
+
+  const hasPreviousRegister = Boolean(nextShiftFloat?.hasPreviousShift);
+  const openByOtherUser = Boolean(
+    branchOpenRegister && (!currentUserId || branchOpenRegister.cashierUserId !== currentUserId)
+  );
+  const otherHolderName =
+    branchOpenRegister?.cashierName || branchOpenRegister?.cashierEmail || 'another user';
 
   useEffect(() => {
     if (open && currentShift && initialAction === 'close') {
       setCountedCash(String(currentShift.expectedCash || '0.00'));
+      setCashSubmitted('0.00');
+      setSubmittedTo('');
+      setVarianceNotes('');
     }
   }, [open, currentShift, initialAction]);
 
-  const handleOpenShift = async (e: React.FormEvent) => {
+  const countedNum = Number(countedCash);
+  const submittedNum = cashSubmitted === '' ? 0 : Number(cashSubmitted);
+  const isCloseValid =
+    countedCash !== '' &&
+    Number.isFinite(countedNum) &&
+    countedNum >= 0 &&
+    Number.isFinite(submittedNum) &&
+    submittedNum >= 0 &&
+    submittedNum <= countedNum;
+  const nextDrawerBalance = isCloseValid ? countedNum - submittedNum : null;
+
+  const handleOpenRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageRegister || openByOtherUser) return;
     setBusy(true);
     try {
       await apiFetch('/shifts/open', {
         method: 'POST',
-        body: JSON.stringify({
-          branchId: activeBranchId,
-          openingFloat: Number(openingFloat || 0).toFixed(2),
-        }),
+        body: JSON.stringify(
+          hasPreviousRegister
+            ? { branchId: activeBranchId }
+            : {
+                branchId: activeBranchId,
+                openingFloat: Number(openingFloat || 0).toFixed(2),
+              }
+        ),
       });
-      showToast('Cashier shift opened.');
+      showToast('Cash register opened and assigned to you.');
       await onShiftChanged();
       onClose();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to open shift.', 'error');
+      showToast((err as Error)?.message || 'Failed to open register.', 'error');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleCloseShift = async (e: React.FormEvent) => {
+  const handleCloseRegister = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentShift) return;
+    if (!currentShift || !isCloseValid || !canManageRegister) return;
     setBusy(true);
     try {
       await apiFetch(`/shifts/${currentShift.id}/close`, {
         method: 'POST',
         body: JSON.stringify({
           countedCash: Number(countedCash || 0).toFixed(2),
+          cashSubmitted: Number(cashSubmitted || 0).toFixed(2),
+          submittedTo: submittedTo.trim() || null,
           varianceNotes: varianceNotes.trim() || null,
         }),
       });
-      showToast('Cashier shift closed.');
+      showToast('Cash register closed. Remaining cash carried over for next register.');
       await onShiftChanged();
       onClose();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to close shift.', 'error');
+      showToast((err as Error)?.message || 'Failed to close register.', 'error');
     } finally {
       setBusy(false);
     }
@@ -1350,44 +1479,139 @@ export function RegisterShiftModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={currentShift ? 'Cash Register & Shift Drawer' : 'Open Cashier Shift'}
+      title={
+        currentShift
+          ? 'Close Register & Submit Cash'
+          : openByOtherUser
+            ? 'Cash Register Locked'
+            : 'Open Cash Register'
+      }
       maxWidth="max-w-md"
     >
-      {!currentShift ? (
-        <form onSubmit={handleOpenShift} className="space-y-4 text-xs">
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
-            No open shift is currently active. Enter your opening cash drawer float to start selling.
+      {openByOtherUser && branchOpenRegister ? (
+        <div className="space-y-4 text-xs">
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-950 space-y-1.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-amber-700" />
+              Register Currently Open by {otherHolderName}
+            </div>
+            <p className="text-[11px] text-amber-800">
+              Once a register is opened, no other user can open or close it until the assigned user ({otherHolderName}) closes it.
+            </p>
           </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">Opening Float ({currency})</label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={openingFloat}
-              onChange={(e) => setOpeningFloat(e.target.value)}
-              className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
-            />
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+            <div className="flex justify-between text-slate-600">
+              <span>Assigned User</span>
+              <span className="font-semibold text-slate-900">{otherHolderName}</span>
+            </div>
+            <div className="flex justify-between text-slate-600">
+              <span>Opened At</span>
+              <span className="font-mono">{formatDateTime(branchOpenRegister.openedAt, timezone)}</span>
+            </div>
           </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end">
             <button
               type="button"
               onClick={onClose}
               className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
             >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-4 py-2 font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-            >
-              {busy ? 'Opening...' : 'Open Shift'}
+              Close
             </button>
           </div>
-        </form>
+        </div>
+      ) : !currentShift ? (
+        !canManageRegister ? (
+          <div className="space-y-4 text-xs">
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 flex items-start gap-2">
+              <Lock className="w-4 h-4 text-slate-500 mt-0.5 shrink-0" />
+              <span>
+                Only a cashier or a user granted Register Access permission can open or close the cash register.
+              </span>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handleOpenRegister} className="space-y-4 text-xs">
+            {hasPreviousRegister && nextShiftFloat ? (
+              <>
+                <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-teal-950 space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 text-teal-700" />
+                    Automatic Drawer Box Carry-Over
+                  </div>
+                  <p className="text-[11px] text-teal-800">
+                    Opening float is automatically locked to the balance left in the cash drawer after the previous register submission.
+                  </p>
+                </div>
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg space-y-2">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Previous Counted Cash</span>
+                    <span className="font-mono">
+                      {formatMoney(nextShiftFloat.lastCountedCash || '0', currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>
+                      Cash Submitted{nextShiftFloat.lastSubmittedTo ? ` (${nextShiftFloat.lastSubmittedTo})` : ''}
+                    </span>
+                    <span className="font-mono text-red-700">
+                      -{formatMoney(nextShiftFloat.lastCashSubmitted || '0', currency)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-sm font-bold text-slate-900 pt-2 border-t border-slate-200">
+                    <span>Opening Cash in Drawer Box</span>
+                    <span className="font-mono text-teal-800">
+                      {formatMoney(nextShiftFloat.openingFloat, currency)}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+                  No prior register recorded for this branch. Enter the initial cash drawer float to start selling.
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Initial Opening Float ({currency})</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={openingFloat}
+                    onChange={(e) => setOpeningFloat(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              >
+                {busy ? 'Opening...' : 'Open Register'}
+              </button>
+            </div>
+          </form>
+        )
       ) : (
-        <form onSubmit={handleCloseShift} className="space-y-4 text-xs">
+        <form onSubmit={handleCloseRegister} className="space-y-4 text-xs">
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2">
             <div className="flex justify-between text-slate-600">
               <span>Opened At</span>
@@ -1406,7 +1630,7 @@ export function RegisterShiftModal({
               </span>
             </div>
             <div className="flex justify-between text-slate-600">
-              <span>Cash Refunds & Paid-Outs</span>
+              <span>Cash Refunds &amp; Paid-Outs</span>
               <span className="font-mono tabular-nums text-red-600">
                 -
                 {formatMoney(
@@ -1423,9 +1647,47 @@ export function RegisterShiftModal({
             </div>
           </div>
 
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
+            <div className="font-semibold text-slate-800 mb-1">
+              Other Payment Forms (Non-Drawer)
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-slate-600">
+              <div className="flex justify-between">
+                <span>M-Pesa</span>
+                <span className="font-mono text-emerald-700">
+                  {formatMoney(currentShift.mpesaSalesTotal ?? '0', currency)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Card</span>
+                <span className="font-mono text-slate-900">
+                  {formatMoney(currentShift.cardSalesTotal ?? '0', currency)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Bank Transfer</span>
+                <span className="font-mono text-slate-900">
+                  {formatMoney(currentShift.bankTransferSalesTotal ?? '0', currency)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Credit</span>
+                <span className="font-mono text-amber-700">
+                  {formatMoney(currentShift.creditSalesTotal ?? '0', currency)}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-between font-semibold text-slate-900 pt-1.5 border-t border-slate-200">
+              <span>Total Register Sales (All Methods)</span>
+              <span className="font-mono tabular-nums text-teal-800">
+                {formatMoney(currentShift.totalSalesAmount ?? currentShift.cashSalesTotal, currency)}
+              </span>
+            </div>
+          </div>
+
           <div>
             <label className="block font-medium text-slate-700 mb-1">
-              Close Register — Counted Cash ({currency})
+              Physical Counted Cash ({currency})
             </label>
             <input
               type="number"
@@ -1438,8 +1700,53 @@ export function RegisterShiftModal({
               className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
             />
           </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Cash Submitted ({currency})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max={Number.isFinite(countedNum) && countedNum >= 0 ? countedNum : undefined}
+                value={cashSubmitted}
+                onChange={(e) => setCashSubmitted(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Submitted To</label>
+              <input
+                type="text"
+                value={submittedTo}
+                onChange={(e) => setSubmittedTo(e.target.value)}
+                placeholder="Owner / Safe / Bank"
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+            </div>
+          </div>
+          <div
+            className={`p-3 rounded-lg border space-y-1 ${
+              !isCloseValid && countedCash !== ''
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : 'bg-teal-50 border-teal-200 text-teal-950'
+            }`}
+          >
+            <div className="flex justify-between font-semibold">
+              <span>Next Day Cash in Drawer Box</span>
+              <span className="font-mono text-sm">
+                {nextDrawerBalance !== null ? formatMoney(nextDrawerBalance, currency) : 'Invalid'}
+              </span>
+            </div>
+            {!isCloseValid && countedCash !== '' && (
+              <p className="text-[11px] text-red-700">
+                Cash submitted cannot exceed counted cash or be negative.
+              </p>
+            )}
+          </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Variance / Closing Notes</label>
+            <label className="block font-medium text-slate-700 mb-1">Variance / Handover Notes</label>
             <input
               type="text"
               value={varianceNotes}
@@ -1454,14 +1761,14 @@ export function RegisterShiftModal({
               onClick={onClose}
               className="px-4 py-2 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
             >
-              Keep Shift Open
+              Keep Register Open
             </button>
             <button
               type="submit"
-              disabled={busy || countedCash === ''}
+              disabled={busy || !isCloseValid || !canManageRegister}
               className="px-4 py-2 font-semibold text-white bg-red-600 hover:bg-red-700 disabled:bg-slate-300 rounded-lg"
             >
-              {busy ? 'Closing...' : 'Close Shift'}
+              {busy ? 'Closing...' : 'Close Register'}
             </button>
           </div>
         </form>

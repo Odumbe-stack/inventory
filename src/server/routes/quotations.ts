@@ -725,7 +725,7 @@ quotationsRouter.post(
         return res.status(404).json({ error: 'Branch not found.' });
       }
       if (msg === 'NO_OPEN_SHIFT') {
-        return res.status(409).json({ error: 'Please open a cashier shift before finalizing to a sale.' });
+        return res.status(409).json({ error: 'Please open your cash register before finalizing to a sale.' });
       }
       if (msg.startsWith('INSUFFICIENT_STOCK:')) {
         return res.status(409).json({

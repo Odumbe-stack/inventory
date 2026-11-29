@@ -86,7 +86,10 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
     });
 
     const grossSalesCents = filteredSales.reduce((acc, s) => acc + toCents(s.grandTotal), 0);
-    const returnsTotalCents = filteredReturns.reduce((acc, r) => acc + toCents(r.refundAmount), 0);
+    const returnsTotalCents = filteredReturnItems.reduce(
+      (acc, ri) => acc + toCents(ri.refundLineAmount),
+      0
+    );
     const netSalesCents = grossSalesCents - returnsTotalCents;
 
     // COGS = sum(costSnapshot * baseQuantity) - returned COGS

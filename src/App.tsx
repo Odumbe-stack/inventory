@@ -18,7 +18,13 @@ import { AdminView } from './features/AdminView';
 
 function HimsWorkspace() {
   const { authUser, activeTenant, branches, loading, authError, signOut } = useAuth();
-  const [activeNav, setActiveNav] = useState<NavSectionKey>('dashboard');
+  const [activeNav, setActiveNav] = useState<NavSectionKey>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('invoice')) return 'sales';
+    }
+    return 'dashboard';
+  });
 
   if (loading) {
     return (
@@ -61,9 +67,9 @@ function HimsWorkspace() {
       case 'quotations':
         return <QuotationsView />;
       case 'sales':
-        return <SalesAndReturnsView initialTab="sales" />;
+        return <SalesAndReturnsView initialTab="sales" onNavigate={setActiveNav} />;
       case 'returns':
-        return <SalesAndReturnsView initialTab="returns" />;
+        return <SalesAndReturnsView initialTab="returns" onNavigate={setActiveNav} />;
       case 'shifts':
         return <ShiftsView />;
       case 'products':

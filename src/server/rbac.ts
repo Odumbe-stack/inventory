@@ -10,6 +10,7 @@ export const ALL_PERMISSIONS = [
   'pos:sell',
   'pos:discount',
   'pos:reprint',
+  'sales:edit',
   'returns:process',
   'shifts:manage',
   'inventory:view',

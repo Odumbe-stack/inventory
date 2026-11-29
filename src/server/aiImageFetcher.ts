@@ -182,12 +182,12 @@ export async function fetchProductImageWithAi(params: {
   categoryName?: string;
   customQuery?: string;
 }): Promise<FetchedProductImage> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     const err = new Error(
       'Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets to fetch images with AI.'
     ) as Error & { statusCode?: number };
-    err.statusCode = 503;
+    err.statusCode = 422;
     throw err;
   }
 
@@ -234,9 +234,16 @@ export async function fetchProductImageWithAi(params: {
     }
     if (lower.includes('resource_exhausted') || lower.includes('429')) {
       const err = new Error(
-        'AI image search quota reached. Please wait a moment or check your API billing tier in Settings > Secrets.'
+        'AI image search quota reached. Please wait a moment or select a billing-enabled API key in Settings > Secrets.'
       ) as Error & { statusCode?: number };
       err.statusCode = 429;
+      throw err;
+    }
+    if (lower.includes('not_found') || lower.includes('404')) {
+      const err = new Error(
+        'AI image search model is unavailable right now. Please upload a product image manually.'
+      ) as Error & { statusCode?: number };
+      err.statusCode = 422;
       throw err;
     }
     throw rawErr;

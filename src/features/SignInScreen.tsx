@@ -71,7 +71,7 @@ export function SignInScreen() {
             <div className="flex items-start gap-2.5">
               <BarChart3 className="w-4 h-4 text-teal-400 shrink-0 mt-0.5" />
               <div>
-                <div className="font-semibold text-white">Margin &amp; Shift Reports</div>
+                <div className="font-semibold text-white">Margin &amp; Register Reports</div>
                 <div className="text-slate-400 mt-0.5">Gross profit snapshots &amp; cash variance</div>
               </div>
             </div>

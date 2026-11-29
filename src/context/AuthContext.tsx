@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { getSupabaseClient, initSupabaseClient } from '../lib/supabase';
-import type { Branch, CashierShift, DbUser, Tenant, TenantMembership } from '../types/hims';
+import type { Branch, CashierShift, DbUser, NextShiftFloatInfo, Tenant, TenantMembership } from '../types/hims';
 
 export interface AuthSessionUser {
   uid: string;
@@ -19,6 +19,8 @@ interface AuthContextValue {
   activeBranchId: string;
   setActiveBranchId: (id: string) => void;
   openShifts: CashierShift[];
+  openBranchRegisters: Record<string, CashierShift>;
+  nextShiftFloats: Record<string, NextShiftFloatInfo>;
   rolePreview: string;
   setRolePreview: (role: string) => void;
   switchTenant: (tenantId: string) => void;
@@ -51,6 +53,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [activeBranchId, setActiveBranchId] = useState<string>('');
   const [openShifts, setOpenShifts] = useState<CashierShift[]>([]);
+  const [openBranchRegisters, setOpenBranchRegisters] = useState<Record<string, CashierShift>>({});
+  const [nextShiftFloats, setNextShiftFloats] = useState<Record<string, NextShiftFloatInfo>>({});
   const [selectedTenantId, setSelectedTenantId] = useState<string>('');
   const [rolePreview, setRolePreview] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -137,6 +141,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setActiveMembership(data.activeMembership);
         setBranches(data.branches || []);
         setOpenShifts(data.openShifts || []);
+        setOpenBranchRegisters(data.openBranchRegisters || {});
+        setNextShiftFloats(data.nextShiftFloats || {});
         if (data.activeTenant?.id) {
           setSelectedTenantId(data.activeTenant.id);
         }
@@ -163,6 +169,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setActiveMembership(null);
     setBranches([]);
     setOpenShifts([]);
+    setOpenBranchRegisters({});
+    setNextShiftFloats({});
     setLoading(false);
   }, []);
 
@@ -335,6 +343,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         activeBranchId,
         setActiveBranchId,
         openShifts,
+        openBranchRegisters,
+        nextShiftFloats,
         rolePreview,
         setRolePreview: (r: string) => {
           setRolePreview(r);

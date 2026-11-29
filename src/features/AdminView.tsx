@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Search, Building2, Download } from 'lucide-react';
+import { Plus, Search, Building2, Download, ShieldCheck, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { formatDateTime } from '../utils/formatters';
@@ -16,8 +16,9 @@ interface StaffRow {
 }
 
 export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'settings' | 'audit' | 'sql' }) {
-  const { activeTenant, branches, memberships, apiFetch, refreshSession, switchTenant } = useAuth();
+  const { activeTenant, activeMembership, branches, memberships, apiFetch, refreshSession, switchTenant } = useAuth();
   const { showToast } = useToast();
+  const isOwner = activeMembership?.effectiveRole === 'owner';
 
   const [tab, setTab] = useState<'users' | 'settings' | 'audit' | 'sql'>(initialTab);
   const [staff, setStaff] = useState<StaffRow[]>([]);
@@ -35,6 +36,8 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   const [staffEmail, setStaffEmail] = useState('');
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState('cashier');
+  const [staffAllowSaleEdit, setStaffAllowSaleEdit] = useState(false);
+  const [staffAllowRegister, setStaffAllowRegister] = useState(false);
 
   // Business settings form
   const [bizName, setBizName] = useState(activeTenant?.name || '');
@@ -114,25 +117,43 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
           email: staffEmail,
           displayName: staffName,
           role: staffRole,
+          authorizeSaleEdit: isOwner ? staffAllowSaleEdit : false,
+          authorizeRegisterManage: staffAllowRegister,
         }),
       });
       showToast('Staff member added with role permissions.');
       setStaffEmail('');
       setStaffName('');
+      setStaffAllowSaleEdit(false);
+      setStaffAllowRegister(false);
       await loadAdminData();
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to add staff member.', 'error');
     }
   };
 
-  const handleUpdateStaff = async (id: string, patch: { role?: string; status?: string }) => {
+  const handleUpdateStaff = async (
+    id: string,
+    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean }
+  ) => {
     try {
       await apiFetch(`/users/${id}`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
-      showToast('Staff access updated.');
+      showToast(
+        patch.authorizeSaleEdit !== undefined
+          ? patch.authorizeSaleEdit
+            ? 'Sale editing permission granted.'
+            : 'Sale editing permission revoked.'
+          : patch.authorizeRegisterManage !== undefined
+            ? patch.authorizeRegisterManage
+              ? 'Cash register permission granted.'
+              : 'Cash register permission revoked.'
+            : 'Staff access updated.'
+      );
       await loadAdminData();
+      await refreshSession();
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to update staff.', 'error');
     }
@@ -250,10 +271,15 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
       {tab === 'users' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h3 className="font-display font-semibold text-sm text-slate-900">
-                Staff Accounts &amp; Role Assignments
-              </h3>
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display font-semibold text-sm text-slate-900">
+                  Staff Accounts &amp; Role Assignments
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Editing completed sales is restricted to the Owner unless explicitly authorized below.
+                </p>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
@@ -261,51 +287,149 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                     <th className="px-4 py-3 font-medium">Staff Member</th>
                     <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 font-medium">Register Access</th>
+                    <th className="px-4 py-3 font-medium">Edit Sales Access</th>
                     <th className="px-4 py-3 font-medium">Status</th>
                     <th className="px-4 py-3 font-medium text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {staff.map((s) => (
-                    <tr key={s.id}>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{s.displayName}</div>
-                        <div className="text-slate-500">{s.email}</div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <select
-                          value={s.role}
-                          onChange={(e) => handleUpdateStaff(s.id, { role: e.target.value })}
-                          className="border border-slate-300 rounded px-2 py-1 text-xs capitalize"
-                        >
-                          <option value="owner">Owner</option>
-                          <option value="manager">Manager</option>
-                          <option value="cashier">Cashier</option>
-                          <option value="storekeeper">Storekeeper</option>
-                          <option value="procurement">Procurement</option>
-                          <option value="accountant">Accountant</option>
-                        </select>
-                      </td>
-                      <td className="px-4 py-3 capitalize font-medium">
-                        <span className={s.status === 'active' ? 'text-emerald-700' : 'text-red-700'}>
-                          {s.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleUpdateStaff(s.id, {
-                              status: s.status === 'active' ? 'inactive' : 'active',
-                            })
-                          }
-                          className="px-2.5 py-1 border border-slate-300 rounded text-xs font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                          {s.status === 'active' ? 'Deactivate' : 'Activate'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {staff.map((s) => {
+                    const isStaffOwner = s.role === 'owner';
+                    const hasRoleDefaultRegister =
+                      isStaffOwner || s.role === 'cashier' || s.role === 'manager';
+                    const hasRegisterAccess =
+                      hasRoleDefaultRegister || (s.permissions || []).includes('shifts:manage');
+                    const hasSalesEdit = isStaffOwner || (s.permissions || []).includes('sales:edit');
+                    return (
+                      <tr key={s.id}>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{s.displayName}</div>
+                          <div className="text-slate-500">{s.email}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <select
+                            value={s.role}
+                            disabled={!isOwner && isStaffOwner}
+                            onChange={(e) => handleUpdateStaff(s.id, { role: e.target.value })}
+                            className="border border-slate-300 rounded px-2 py-1 text-xs capitalize disabled:bg-slate-100"
+                          >
+                            {isOwner && <option value="owner">Owner</option>}
+                            <option value="manager">Manager</option>
+                            <option value="cashier">Cashier</option>
+                            <option value="storekeeper">Storekeeper</option>
+                            <option value="procurement">Procurement</option>
+                            <option value="accountant">Accountant</option>
+                          </select>
+                        </td>
+                        <td className="px-4 py-3">
+                          {hasRoleDefaultRegister ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded px-2 py-0.5 capitalize">
+                              <ShieldCheck className="w-3 h-3" />
+                              {s.role} (Default)
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateStaff(s.id, {
+                                  authorizeRegisterManage: !hasRegisterAccess,
+                                })
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                                hasRegisterAccess
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                  : 'bg-slate-50 border-slate-300 text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title={
+                                hasRegisterAccess
+                                  ? 'Click to revoke cash register open/close permission'
+                                  : 'Click to grant permission to open and close cash register'
+                              }
+                            >
+                              {hasRegisterAccess ? (
+                                <>
+                                  <ShieldCheck className="w-3 h-3" />
+                                  Permitted · Revoke
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-3 h-3" />
+                                  No Access · Grant
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isStaffOwner ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 rounded px-2 py-0.5">
+                              <ShieldCheck className="w-3 h-3" />
+                              Owner (Always)
+                            </span>
+                          ) : isOwner ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateStaff(s.id, { authorizeSaleEdit: !hasSalesEdit })
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                                hasSalesEdit
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                  : 'bg-slate-50 border-slate-300 text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title={
+                                hasSalesEdit
+                                  ? 'Click to revoke sale editing authorization'
+                                  : 'Click to authorize editing completed sales'
+                              }
+                            >
+                              {hasSalesEdit ? (
+                                <>
+                                  <ShieldCheck className="w-3 h-3" />
+                                  Authorized · Revoke
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-3 h-3" />
+                                  Locked · Authorize
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded border ${
+                                hasSalesEdit
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-slate-50 border-slate-200 text-slate-500'
+                              }`}
+                            >
+                              {hasSalesEdit ? 'Owner Authorized' : 'Owner Only'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 capitalize font-medium">
+                          <span className={s.status === 'active' ? 'text-emerald-700' : 'text-red-700'}>
+                            {s.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            disabled={!isOwner && isStaffOwner}
+                            onClick={() =>
+                              handleUpdateStaff(s.id, {
+                                status: s.status === 'active' ? 'inactive' : 'active',
+                              })
+                            }
+                            className="px-2.5 py-1 border border-slate-300 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            {s.status === 'active' ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -352,9 +476,41 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                 <option value="storekeeper">Storekeeper</option>
                 <option value="procurement">Procurement Officer</option>
                 <option value="accountant">Accountant</option>
-                <option value="owner">Owner</option>
+                {isOwner && <option value="owner">Owner</option>}
               </select>
             </div>
+            {!['owner', 'cashier', 'manager'].includes(staffRole) && (
+              <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={staffAllowRegister}
+                  onChange={(e) => setStaffAllowRegister(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-teal-700"
+                />
+                <span>
+                  <span className="font-medium text-slate-900 block">Permit opening &amp; closing register</span>
+                  <span className="text-[11px] text-slate-500">
+                    Allows this staff member to open, operate, and close the cash register.
+                  </span>
+                </span>
+              </label>
+            )}
+            {isOwner && staffRole !== 'owner' && (
+              <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={staffAllowSaleEdit}
+                  onChange={(e) => setStaffAllowSaleEdit(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-teal-700"
+                />
+                <span>
+                  <span className="font-medium text-slate-900 block">Authorize editing completed sales</span>
+                  <span className="text-[11px] text-slate-500">
+                    Allows this user to modify past receipts, items, and payments.
+                  </span>
+                </span>
+              </label>
+            )}
             <button
               type="submit"
               className="w-full inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
@@ -457,7 +613,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                   onChange={(e) => setEnableShifts(e.target.checked)}
                   className="rounded border-slate-300 text-teal-700"
                 />
-                Require open cashier shift for POS checkout
+                Require open cash register for POS checkout
               </label>
             </div>
 

@@ -124,6 +124,7 @@ export interface Product {
 export interface CashierShift {
   id: string;
   branchId: string;
+  cashierUserId?: number;
   branchName?: string;
   branchCode?: string;
   cashierEmail?: string;
@@ -137,8 +138,28 @@ export interface CashierShift {
   countedCash: string | null;
   variance: string | null;
   varianceNotes: string | null;
+  cashSubmitted?: string | null;
+  closingDrawerBalance?: string | null;
+  submittedTo?: string | null;
+  mpesaSalesTotal?: string;
+  cardSalesTotal?: string;
+  bankTransferSalesTotal?: string;
+  creditSalesTotal?: string;
+  otherPaymentsTotal?: string;
+  totalSalesAmount?: string;
   openedAt: string;
   closedAt: string | null;
+}
+
+export interface NextShiftFloatInfo {
+  branchId: string;
+  hasPreviousShift: boolean;
+  openingFloat: string;
+  lastClosedAt: string | null;
+  lastCountedCash: string | null;
+  lastCashSubmitted: string | null;
+  lastSubmittedTo: string | null;
+  lastShiftId: string | null;
 }
 
 export interface SaleItem {
@@ -173,6 +194,7 @@ export interface Sale {
   id: string;
   branchId: string;
   customerId: string | null;
+  cashierUserId?: number | null;
   receiptNumber: string;
   status: string;
   subtotal: string;
@@ -185,6 +207,9 @@ export interface Sale {
   reprintCount: number;
   notes: string | null;
   createdAt: string;
+  addedByName?: string | null;
+  addedByEmail?: string | null;
+  returnDue?: string;
   branch: Branch | null;
   customer: Customer | null;
   items: SaleItem[];

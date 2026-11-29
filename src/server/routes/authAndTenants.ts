@@ -9,21 +9,36 @@ import {
   tenants,
   tenantUsers,
   unitsOfMeasure,
+  users,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
-import { ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
+import { ALL_PERMISSIONS, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
 import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
+import { enrichShiftsWithCarryover, getNextShiftFloatsByBranch } from '../services/shiftCarryover.ts';
 
 export const authAndTenantsRouter = Router();
 
 // GET /api/v1/auth/config - Public browser Supabase Auth configuration (never returns service role key)
 authAndTenantsRouter.get('/auth/config', (_req, res) => {
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-  const supabaseAnonKey = (
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
+  const urlCandidates = [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL];
+  const keyCandidates = [process.env.SUPABASE_ANON_KEY, process.env.VITE_SUPABASE_ANON_KEY];
+
+  const supabaseUrl =
+    urlCandidates
+      .map((v) => (v || '').trim())
+      .find((v) => {
+        try {
+          const parsed = new URL(v);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      }) || '';
+
+  const supabaseAnonKey =
+    keyCandidates
+      .map((v) => (v || '').trim())
+      .find((v) => Boolean(v) && !/\s/.test(v) && !v.includes('=')) || '';
 
   res.json({
     data: {
@@ -77,23 +92,49 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .from(branches)
       .where(eq(branches.tenantId, activeTenant.id));
 
-    const openShifts = await db
-      .select()
+    const openShiftRows = await db
+      .select({
+        shift: cashierShifts,
+        cashierEmail: users.email,
+        cashierName: users.fullName,
+      })
       .from(cashierShifts)
+      .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
       .where(
         and(
           eq(cashierShifts.tenantId, activeTenant.id),
-          eq(cashierShifts.cashierUserId, dbUser.id),
           eq(cashierShifts.status, 'open')
         )
-      );
+      )
+      .orderBy(desc(cashierShifts.openedAt));
+
+    const flatOpenRows = openShiftRows.map((r) => ({
+      ...r.shift,
+      cashierEmail: r.cashierEmail,
+      cashierName: r.cashierName,
+    }));
+    const enrichedOpenRows = await enrichShiftsWithCarryover(activeTenant.id, flatOpenRows);
+
+    const openShifts = enrichedOpenRows.filter((r) => r.cashierUserId === dbUser.id);
+
+    const openBranchRegisters: Record<string, typeof openShifts[number]> = {};
+    for (const r of enrichedOpenRows) {
+      if (!openBranchRegisters[r.branchId]) {
+        openBranchRegisters[r.branchId] = r;
+      }
+    }
+
+    const nextShiftFloats = await getNextShiftFloatsByBranch(
+      activeTenant.id,
+      tenantBranches.map((b) => b.id)
+    );
 
     const previewRole = req.headers['x-role-preview'] as string | undefined;
     let effectiveRole = activeMembership.role;
-    let permissions =
-      activeMembership.permissions && activeMembership.permissions.length > 0
-        ? activeMembership.permissions
-        : ROLE_PERMISSIONS[activeMembership.role as RoleKey] || ROLE_PERMISSIONS.cashier;
+    let permissions = resolveEffectivePermissions(
+      activeMembership.role,
+      activeMembership.permissions
+    );
 
     if (activeMembership.role === 'owner' && previewRole && previewRole in ROLE_PERMISSIONS) {
       effectiveRole = previewRole;
@@ -112,6 +153,8 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
         },
         branches: tenantBranches,
         openShifts,
+        openBranchRegisters,
+        nextShiftFloats,
       },
     });
   } catch (err) {
@@ -414,17 +457,41 @@ authAndTenantsRouter.post(
   requirePermission('admin:users'),
   async (req: AuthRequest, res) => {
     try {
-      const { email, displayName, role, defaultBranchId, permissions } = req.body;
+      const { email, displayName, role, defaultBranchId, permissions, authorizeSaleEdit, authorizeRegisterManage } = req.body;
       if (!email || !displayName || !role) {
         return res.status(400).json({ error: 'Email, display name, and role are required.' });
       }
       if (!(role in ROLE_PERMISSIONS)) {
         return res.status(400).json({ error: 'Invalid role specified.' });
       }
-      const rolePerms =
-        Array.isArray(permissions) && permissions.length > 0
-          ? permissions
-          : ROLE_PERMISSIONS[role as RoleKey];
+      if (role === 'owner' && req.effectiveRole !== 'owner') {
+        return res.status(403).json({ error: 'Only the business owner can assign the Owner role.' });
+      }
+
+      const validPermSet = new Set<string>(ALL_PERMISSIONS);
+      const requestedPerms = Array.isArray(permissions)
+        ? permissions.filter((p): p is PermissionKey => typeof p === 'string' && validPermSet.has(p))
+        : null;
+
+      const requestsSalesEdit =
+        authorizeSaleEdit === true || Boolean(requestedPerms && requestedPerms.includes('sales:edit'));
+      if (requestsSalesEdit && role !== 'owner' && req.effectiveRole !== 'owner') {
+        return res.status(403).json({
+          error: 'Only the business owner can authorize sale editing permission.',
+        });
+      }
+
+      const basePerms =
+        requestedPerms && requestedPerms.length > 0
+          ? Array.from(new Set(requestedPerms))
+          : [...ROLE_PERMISSIONS[role as RoleKey]];
+      let rolePerms =
+        authorizeSaleEdit === true && !basePerms.includes('sales:edit')
+          ? [...basePerms, 'sales:edit']
+          : basePerms;
+      if (authorizeRegisterManage === true && !rolePerms.includes('shifts:manage')) {
+        rolePerms = [...rolePerms, 'shifts:manage'];
+      }
 
       const [created] = await db
         .insert(tenantUsers)
@@ -446,7 +513,11 @@ authAndTenantsRouter.post(
         action: 'STAFF_ACCOUNT_CREATED',
         entityType: 'tenant_user',
         entityId: created.id,
-        summary: { email: created.email, role: created.role },
+        summary: {
+          email: created.email,
+          role: created.role,
+          salesEditAuthorized: created.permissions.includes('sales:edit'),
+        },
       });
 
       res.status(201).json({ data: created });
@@ -470,7 +541,7 @@ authAndTenantsRouter.patch(
   async (req: AuthRequest, res) => {
     try {
       const targetId = req.params.id;
-      const { role, permissions, status, displayName, defaultBranchId } = req.body;
+      const { role, permissions, status, displayName, defaultBranchId, authorizeSaleEdit, authorizeRegisterManage } = req.body;
 
       const [existing] = await db
         .select()
@@ -482,11 +553,78 @@ authAndTenantsRouter.patch(
       }
 
       const nextRole = role && role in ROLE_PERMISSIONS ? role : existing.role;
-      const nextPerms = Array.isArray(permissions)
-        ? permissions
-        : role && role !== existing.role
-          ? ROLE_PERMISSIONS[nextRole as RoleKey]
-          : existing.permissions;
+      if ((existing.role === 'owner' || nextRole === 'owner') && req.effectiveRole !== 'owner') {
+        return res.status(403).json({
+          error: 'Only the business owner can modify owner accounts or assign the Owner role.',
+        });
+      }
+
+      const validPermSet = new Set<string>(ALL_PERMISSIONS);
+      const sanitizedRequestedPerms = Array.isArray(permissions)
+        ? Array.from(
+            new Set(
+              permissions.filter(
+                (p): p is PermissionKey => typeof p === 'string' && validPermSet.has(p)
+              )
+            )
+          )
+        : null;
+
+      const existingHadSalesEdit =
+        existing.role === 'owner' || (existing.permissions || []).includes('sales:edit');
+      const existingHadRegisterManage =
+        existing.role === 'owner' ||
+        ROLE_PERMISSIONS[existing.role as RoleKey]?.includes('shifts:manage') ||
+        (existing.permissions || []).includes('shifts:manage');
+
+      let nextPerms: string[];
+      if (typeof authorizeSaleEdit === 'boolean') {
+        if (authorizeSaleEdit !== existingHadSalesEdit && req.effectiveRole !== 'owner') {
+          return res.status(403).json({
+            error: 'Only the business owner can grant or revoke sale editing permission.',
+          });
+        }
+        const seedPerms =
+          sanitizedRequestedPerms ||
+          (existing.permissions && existing.permissions.length > 0
+            ? existing.permissions
+            : ROLE_PERMISSIONS[nextRole as RoleKey]);
+        if (authorizeSaleEdit || nextRole === 'owner') {
+          nextPerms = Array.from(new Set([...seedPerms, 'sales:edit']));
+        } else {
+          nextPerms = seedPerms.filter((p) => p !== 'sales:edit');
+        }
+      } else if (sanitizedRequestedPerms) {
+        const nextHasSalesEdit = nextRole === 'owner' || sanitizedRequestedPerms.includes('sales:edit');
+        if (nextHasSalesEdit !== existingHadSalesEdit && req.effectiveRole !== 'owner') {
+          return res.status(403).json({
+            error: 'Only the business owner can grant or revoke sale editing permission.',
+          });
+        }
+        nextPerms =
+          nextRole === 'owner'
+            ? Array.from(new Set([...sanitizedRequestedPerms, 'sales:edit']))
+            : sanitizedRequestedPerms;
+      } else if (role && role !== existing.role) {
+        const baseRolePerms = [...ROLE_PERMISSIONS[nextRole as RoleKey]];
+        if (existingHadSalesEdit && req.effectiveRole === 'owner' && !baseRolePerms.includes('sales:edit')) {
+          baseRolePerms.push('sales:edit');
+        }
+        if (existingHadRegisterManage && !baseRolePerms.includes('shifts:manage')) {
+          baseRolePerms.push('shifts:manage');
+        }
+        nextPerms = baseRolePerms;
+      } else {
+        nextPerms = existing.permissions;
+      }
+
+      if (typeof authorizeRegisterManage === 'boolean') {
+        if (authorizeRegisterManage || nextRole === 'owner' || ROLE_PERMISSIONS[nextRole as RoleKey]?.includes('shifts:manage')) {
+          nextPerms = Array.from(new Set([...nextPerms, 'shifts:manage']));
+        } else {
+          nextPerms = nextPerms.filter((p) => p !== 'shifts:manage');
+        }
+      }
 
       const [updated] = await db
         .update(tenantUsers)
@@ -512,6 +650,11 @@ authAndTenantsRouter.patch(
           previousRole: existing.role,
           newRole: updated.role,
           status: updated.status,
+          salesEditAuthorized: updated.role === 'owner' || updated.permissions.includes('sales:edit'),
+          registerManageAuthorized:
+            updated.role === 'owner' ||
+            ROLE_PERMISSIONS[updated.role as RoleKey]?.includes('shifts:manage') ||
+            updated.permissions.includes('shifts:manage'),
         },
       });
 

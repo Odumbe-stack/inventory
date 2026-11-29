@@ -239,7 +239,11 @@ export function ReportsView() {
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-4">
               <div className="text-xs text-slate-500">Gross Profit ({gpData.summary.grossMarginPercent}%)</div>
-              <div className="mt-1 font-mono text-xl font-bold text-emerald-700">
+              <div
+                className={`mt-1 font-mono text-xl font-bold ${
+                  Number(gpData.summary.grossProfit) < 0 ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
                 {formatMoney(gpData.summary.grossProfit, currency)}
               </div>
             </div>
@@ -282,10 +286,20 @@ export function ReportsView() {
                         {formatMoney(r.netRevenue, currency)}
                       </td>
                       <td className="px-4 py-3 text-right font-mono">{formatMoney(r.cogs, currency)}</td>
-                      <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-700">
+                      <td
+                        className={`px-4 py-3 text-right font-mono font-semibold ${
+                          Number(r.grossProfit) < 0 ? 'text-red-700' : 'text-emerald-700'
+                        }`}
+                      >
                         {formatMoney(r.grossProfit, currency)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono">{r.marginPercent}%</td>
+                      <td
+                        className={`px-4 py-3 text-right font-mono ${
+                          Number(r.marginPercent) < 0 ? 'text-red-700 font-semibold' : ''
+                        }`}
+                      >
+                        {r.marginPercent}%
+                      </td>
                     </tr>
                   ))}
                 </tbody>

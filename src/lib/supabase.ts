@@ -1,18 +1,40 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+function isValidHttpUrl(value: string): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidApiKey(value: string): boolean {
+  return Boolean(value) && !/\s/.test(value) && !value.includes('=');
+}
+
+function createSafeSupabaseClient(url: string, anonKey: string): SupabaseClient | null {
+  if (!isValidHttpUrl(url) || !isValidApiKey(anonKey)) {
+    return null;
+  }
+  try {
+    return createClient(url, anonKey, {
+      auth: {
+        autoRefreshToken: true,
+        persistSession: true,
+        detectSessionInUrl: true,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
 const buildTimeUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
 const buildTimeAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
 
-let cachedClient: SupabaseClient | null =
-  buildTimeUrl && buildTimeAnonKey
-    ? createClient(buildTimeUrl, buildTimeAnonKey, {
-        auth: {
-          autoRefreshToken: true,
-          persistSession: true,
-          detectSessionInUrl: true,
-        },
-      })
-    : null;
+let cachedClient: SupabaseClient | null = createSafeSupabaseClient(buildTimeUrl, buildTimeAnonKey);
 
 export function getSupabaseClient(): SupabaseClient | null {
   return cachedClient;
@@ -29,15 +51,7 @@ export async function initSupabaseClient(): Promise<SupabaseClient | null> {
     };
     const url = json.data?.supabaseUrl?.trim() || '';
     const anonKey = json.data?.supabaseAnonKey?.trim() || '';
-    if (!url || !anonKey) return null;
-
-    cachedClient = createClient(url, anonKey, {
-      auth: {
-        autoRefreshToken: true,
-        persistSession: true,
-        detectSessionInUrl: true,
-      },
-    });
+    cachedClient = createSafeSupabaseClient(url, anonKey);
     return cachedClient;
   } catch {
     return null;

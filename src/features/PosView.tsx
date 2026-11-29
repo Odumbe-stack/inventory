@@ -62,10 +62,13 @@ function formatPosClock(d: Date) {
 export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void }) {
   const {
     activeTenant,
+    dbUser,
     activeBranchId,
     setActiveBranchId,
     branches,
     openShifts,
+    openBranchRegisters,
+    nextShiftFloats,
     hasPermission,
     apiFetch,
     refreshSession,
@@ -183,8 +186,16 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const timezone = activeTenant?.timezone || 'Africa/Nairobi';
   const hasMultipleBranches = branches.length > 1;
   const activeBranch = branches.find((b) => b.id === activeBranchId) || branches[0];
-  const currentShift = openShifts.find((s) => s.branchId === activeBranchId);
+  const resolvedBranchId = activeBranchId || activeBranch?.id || '';
+  const currentShift = openShifts.find((s) => s.branchId === resolvedBranchId);
+  const branchOpenRegister = openBranchRegisters[resolvedBranchId] || currentShift;
+  const openByOtherUser = Boolean(
+    branchOpenRegister && (!dbUser || branchOpenRegister.cashierUserId !== dbUser.id)
+  );
+  const otherRegisterHolder =
+    branchOpenRegister?.cashierName || branchOpenRegister?.cashierEmail || 'another user';
   const shiftRequiredButClosed = Boolean(activeTenant?.enableShifts && !currentShift);
+  const canManageRegister = hasPermission('shifts:manage');
   const canDiscount = hasPermission('pos:discount');
   const canCredit = hasPermission('customers:credit');
   const canManageCustomers = hasPermission('customers:manage');
@@ -210,8 +221,14 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const unitCounts = useMemo(() => {
     const counts = new Map<string, number>();
     products.forEach((p) => {
-      const code = p.baseUnit?.code;
-      if (code) counts.set(code, (counts.get(code) || 0) + 1);
+      const codes = new Set<string>();
+      if (p.baseUnit?.code) codes.add(p.baseUnit.code);
+      p.units.forEach((u) => {
+        if (u.unit?.code) codes.add(u.unit.code);
+      });
+      codes.forEach((code) => {
+        counts.set(code, (counts.get(code) || 0) + 1);
+      });
     });
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [products]);
@@ -227,7 +244,12 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       if (pickerTab === 'category' && selectedCategory && p.category?.name !== selectedCategory) {
         return false;
       }
-      if (pickerTab === 'unit' && selectedUnitCode && p.baseUnit?.code !== selectedUnitCode) {
+      if (
+        pickerTab === 'unit' &&
+        selectedUnitCode &&
+        p.baseUnit?.code !== selectedUnitCode &&
+        !p.units.some((u) => u.unit?.code === selectedUnitCode)
+      ) {
         return false;
       }
       if (pickerTab === 'featured' && getBranchStock(p) <= 0) {
@@ -407,7 +429,12 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       return;
     }
     if (shiftRequiredButClosed) {
-      showToast('Open a cashier shift before completing sales.', 'error');
+      showToast(
+        openByOtherUser
+          ? `Register is currently open by ${otherRegisterHolder}. Only ${otherRegisterHolder} can close it.`
+          : 'Open a cash register before completing sales.',
+        'error'
+      );
       setShiftModal({ open: true, action: 'details' });
       return;
     }
@@ -666,7 +693,9 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
               onClick={() => setShiftModal({ open: true, action: 'details' })}
               className="px-2.5 py-1 text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-300 rounded-md hover:bg-amber-200 whitespace-nowrap"
             >
-              Shift Closed · Open Shift
+              {openByOtherUser
+                ? `Register Locked · ${otherRegisterHolder}`
+                : 'Register Closed · Open Register'}
             </button>
           )}
         </div>
@@ -708,21 +737,23 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
           <button
             type="button"
             onClick={() => setShiftModal({ open: true, action: 'details' })}
-            title="Register / Shift Drawer Details"
-            aria-label="Register / Shift Drawer Details"
+            title="Cash Register Drawer Details"
+            aria-label="Cash Register Drawer Details"
             className="w-9 h-9 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-emerald-700 flex items-center justify-center transition-colors"
           >
             <Briefcase className="w-4 h-4" />
           </button>
-          <button
-            type="button"
-            onClick={() => setShiftModal({ open: true, action: 'close' })}
-            title="Close Cashier Shift"
-            aria-label="Close Cashier Shift"
-            className="w-9 h-9 rounded-md border border-slate-200 bg-white hover:bg-red-50 text-red-600 flex items-center justify-center transition-colors"
-          >
-            <XSquare className="w-4 h-4" />
-          </button>
+          {currentShift && canManageRegister && (
+            <button
+              type="button"
+              onClick={() => setShiftModal({ open: true, action: 'close' })}
+              title="Close Cash Register"
+              aria-label="Close Cash Register"
+              className="w-9 h-9 rounded-md border border-slate-200 bg-white hover:bg-red-50 text-red-600 flex items-center justify-center transition-colors"
+            >
+              <XSquare className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCalcOpen(true)}
@@ -854,7 +885,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0 z-10">
                   <tr>
                     <th className="py-2.5 px-3 font-medium">Product</th>
-                    <th className="py-2.5 px-2 font-medium w-24">Unit</th>
+                    <th className="py-2.5 px-2 font-medium w-28">Unit</th>
                     <th className="py-2.5 px-2 font-medium text-center w-28">Quantity</th>
                     <th className="py-2.5 px-2 font-medium text-right w-28">Price</th>
                     <th className="py-2.5 px-2 font-medium text-right w-16">Disc</th>
@@ -871,6 +902,11 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                         </div>
                         <div className="text-[11px] font-mono text-slate-500 mt-0.5">
                           {line.product.sku}
+                          {line.baseFactor !== 1 && (
+                            <span className="text-teal-700 ml-1.5">
+                              = {formatQty(line.baseRequired, 2)} {line.product.baseUnit?.code || 'PCS'}
+                            </span>
+                          )}
                           {line.stockShortage && (
                             <span className="text-red-600 font-semibold ml-1.5">
                               (Stock: {formatQty(line.availableBase, 2)} {line.product.baseUnit?.code})
@@ -892,11 +928,19 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                           }
                           className="w-full bg-white border border-slate-300 rounded px-1.5 py-1.5 text-xs text-slate-900"
                         >
-                          {line.product.units.map((u) => (
-                            <option key={u.unitId} value={u.unitId}>
-                              {u.unit?.code || 'PCS'}
-                            </option>
-                          ))}
+                          {line.product.units.map((u) => {
+                            const factor = Number(u.baseFactor);
+                            const baseCode = line.product.baseUnit?.code || '';
+                            const label =
+                              factor !== 1 && baseCode
+                                ? `${u.unit?.code || 'PCS'} (×${formatQty(factor, 2)} ${baseCode})`
+                                : u.unit?.code || 'PCS';
+                            return (
+                              <option key={u.unitId} value={u.unitId}>
+                                {label}
+                              </option>
+                            );
+                          })}
                         </select>
                       </td>
                       <td className="py-2.5 px-2">
@@ -1249,45 +1293,113 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                     const stock = getBranchStock(p);
                     const outOfStock = !activeTenant?.allowNegativeStock && stock <= 0;
                     const unitCode = p.baseUnit?.code || 'PCS';
+                    const defaultUnit =
+                      p.units.find((u) => u.isDefaultSaleUnit) ||
+                      p.units.find((u) => u.unitId === p.baseUnitId) ||
+                      p.units[0];
+                    const defaultPrice = Number(defaultUnit?.sellingPrice ?? p.sellingPrice ?? 0);
+                    const hasConvertibleUnits = p.units.length > 1;
+
+                    if (!hasConvertibleUnits) {
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => addProductToCart(p)}
+                          className={`p-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-between gap-1.5 ${
+                            outOfStock
+                              ? 'border-slate-200 bg-slate-50/70 opacity-55 hover:opacity-80'
+                              : 'border-slate-200 bg-white hover:border-teal-600 hover:bg-teal-50/30'
+                          }`}
+                        >
+                          <div className="w-14 h-12 rounded-md bg-slate-100 overflow-hidden flex items-center justify-center text-slate-400 shrink-0">
+                            {p.imageUrl ? (
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Package className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div className="w-full space-y-0.5">
+                            <div className="text-[11px] font-semibold text-slate-900 leading-tight line-clamp-2">
+                              {p.name}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 truncate">
+                              ({p.sku})
+                            </div>
+                          </div>
+                          <div className="w-full pt-1 border-t border-slate-100 space-y-0.5">
+                            <div className="text-[10px] font-mono tabular-nums font-medium text-slate-700 truncate">
+                              {formatQty(stock, 2)} {unitCode} in stock
+                            </div>
+                            <div className="text-[11px] font-mono tabular-nums font-bold text-teal-800">
+                              {formatMoney(defaultPrice, currency)}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    }
+
                     return (
-                      <button
+                      <div
                         key={p.id}
-                        type="button"
-                        onClick={() => addProductToCart(p)}
                         className={`p-2.5 rounded-lg border text-center transition-colors flex flex-col items-center justify-between gap-1.5 ${
                           outOfStock
                             ? 'border-slate-200 bg-slate-50/70 opacity-55 hover:opacity-80'
-                            : 'border-slate-200 bg-white hover:border-teal-600 hover:bg-teal-50/30'
+                            : 'border-slate-200 bg-white hover:border-teal-600'
                         }`}
                       >
-                        <div className="w-14 h-12 rounded-md bg-slate-100 overflow-hidden flex items-center justify-center text-slate-400 shrink-0">
-                          {p.imageUrl ? (
-                            <img
-                              src={p.imageUrl}
-                              alt={p.name}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <Package className="w-5 h-5" />
-                          )}
+                        <button
+                          type="button"
+                          onClick={() => addProductToCart(p)}
+                          className="w-full flex flex-col items-center gap-1.5 focus:outline-none"
+                        >
+                          <div className="w-14 h-12 rounded-md bg-slate-100 overflow-hidden flex items-center justify-center text-slate-400 shrink-0">
+                            {p.imageUrl ? (
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Package className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div className="w-full space-y-0.5">
+                            <div className="text-[11px] font-semibold text-slate-900 leading-tight line-clamp-2">
+                              {p.name}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 truncate">
+                              ({p.sku}) · {formatQty(stock, 2)} {unitCode}
+                            </div>
+                          </div>
+                        </button>
+                        <div className="w-full pt-1 border-t border-slate-100 flex flex-wrap items-center justify-center gap-1">
+                          {p.units.map((u) => {
+                            const uCode = u.unit?.code || unitCode;
+                            const uPrice = Number(u.sellingPrice ?? p.sellingPrice ?? 0);
+                            const isDefault = u.unitId === defaultUnit?.unitId;
+                            return (
+                              <button
+                                key={u.unitId}
+                                type="button"
+                                onClick={() => addProductToCart(p, u.unitId)}
+                                title={`Sell in ${uCode} (${formatQty(u.baseFactor, 2)} ${unitCode}) · ${formatMoney(uPrice, currency)}`}
+                                className={`px-1.5 py-0.5 rounded border text-[10px] font-mono tabular-nums transition-colors ${
+                                  isDefault
+                                    ? 'border-teal-600 bg-teal-50 text-teal-900 font-bold hover:bg-teal-100'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-500 hover:bg-teal-50'
+                                }`}
+                              >
+                                {uCode} · {uPrice > 0 ? formatQty(uPrice, 0) : '—'}
+                              </button>
+                            );
+                          })}
                         </div>
-                        <div className="w-full space-y-0.5">
-                          <div className="text-[11px] font-semibold text-slate-900 leading-tight line-clamp-2">
-                            {p.name}
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-500 truncate">
-                            ({p.sku})
-                          </div>
-                        </div>
-                        <div className="w-full pt-1 border-t border-slate-100 space-y-0.5">
-                          <div className="text-[10px] font-mono tabular-nums font-medium text-slate-700 truncate">
-                            {formatQty(stock, 2)} {unitCode} in stock
-                          </div>
-                          <div className="text-[11px] font-mono tabular-nums font-bold text-teal-800">
-                            {formatMoney(p.sellingPrice, currency)}
-                          </div>
-                        </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -1537,7 +1649,11 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         initialAction={shiftModal.action}
         onClose={() => setShiftModal((prev) => ({ ...prev, open: false }))}
         currentShift={currentShift}
-        activeBranchId={activeBranchId || activeBranch?.id || ''}
+        branchOpenRegister={branchOpenRegister}
+        currentUserId={dbUser?.id}
+        canManageRegister={canManageRegister}
+        activeBranchId={resolvedBranchId}
+        nextShiftFloat={nextShiftFloats[resolvedBranchId]}
         currency={currency}
         timezone={timezone}
         apiFetch={apiFetch}

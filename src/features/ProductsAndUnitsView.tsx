@@ -155,6 +155,9 @@ export function ProductsAndUnitsView() {
   const [name, setName] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [baseUnitId, setBaseUnitId] = useState('');
+  const [defaultSaleUnitId, setDefaultSaleUnitId] = useState('');
+  const [convertStockOnUnitChange, setConvertStockOnUnitChange] = useState(false);
+  const [stockConversionFactor, setStockConversionFactor] = useState('1');
   const [purchaseCost, setPurchaseCost] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
   const [reorderThreshold, setReorderThreshold] = useState('10');
@@ -166,8 +169,9 @@ export function ProductsAndUnitsView() {
   const [altUnits, setAltUnits] = useState<AltUnitDraft[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // New Category & Unit forms
+  // New / Edit Category & Unit forms
   const [newCatName, setNewCatName] = useState('');
+  const [editingUnit, setEditingUnit] = useState<UnitOfMeasure | null>(null);
   const [newUnitCode, setNewUnitCode] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
   const [newUnitPrecision, setNewUnitPrecision] = useState('2');
@@ -446,13 +450,17 @@ export function ProductsAndUnitsView() {
   };
 
   const openCreateProduct = () => {
+    const initialBaseId = units[0]?.id || '';
     setEditingProduct(null);
     setDuplicatingFromSku(null);
     setSku('');
     setBarcode('');
     setName('');
     setCategoryId(categories[0]?.id || '');
-    setBaseUnitId(units[0]?.id || '');
+    setBaseUnitId(initialBaseId);
+    setDefaultSaleUnitId(initialBaseId);
+    setConvertStockOnUnitChange(false);
+    setStockConversionFactor('1');
     setPurchaseCost('');
     setSellingPrice('');
     setReorderThreshold('10');
@@ -465,6 +473,7 @@ export function ProductsAndUnitsView() {
   };
 
   const openEditProduct = (p: Product) => {
+    const currentDefaultSale = p.units.find((u) => u.isDefaultSaleUnit)?.unitId || p.baseUnitId;
     setEditingProduct(p);
     setDuplicatingFromSku(null);
     setSku(p.sku);
@@ -472,6 +481,9 @@ export function ProductsAndUnitsView() {
     setName(p.name);
     setCategoryId(p.categoryId || '');
     setBaseUnitId(p.baseUnitId);
+    setDefaultSaleUnitId(currentDefaultSale);
+    setConvertStockOnUnitChange(false);
+    setStockConversionFactor('1');
     setPurchaseCost(p.purchaseCost);
     setSellingPrice(p.sellingPrice);
     setReorderThreshold(p.reorderThreshold);
@@ -500,6 +512,7 @@ export function ProductsAndUnitsView() {
       n += 1;
     }
 
+    const currentDefaultSale = p.units.find((u) => u.isDefaultSaleUnit)?.unitId || p.baseUnitId;
     setEditingProduct(null);
     setDuplicatingFromSku(p.sku);
     setSku(copySku);
@@ -507,6 +520,9 @@ export function ProductsAndUnitsView() {
     setName(`${p.name} (Copy)`);
     setCategoryId(p.categoryId || '');
     setBaseUnitId(p.baseUnitId);
+    setDefaultSaleUnitId(currentDefaultSale);
+    setConvertStockOnUnitChange(false);
+    setStockConversionFactor('1');
     setPurchaseCost(p.purchaseCost);
     setSellingPrice(p.sellingPrice);
     setReorderThreshold(p.reorderThreshold);
@@ -625,25 +641,38 @@ export function ProductsAndUnitsView() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedAlts = altUnits.filter((a) => a.unitId && a.unitId !== baseUnitId);
+    const resolvedDefaultSaleUnitId =
+      defaultSaleUnitId === baseUnitId || cleanedAlts.some((a) => a.unitId === defaultSaleUnitId)
+        ? defaultSaleUnitId
+        : baseUnitId;
+
     setSaving(true);
     try {
       if (editingProduct) {
+        const shouldConvertStock =
+          baseUnitId !== editingProduct.baseUnitId &&
+          convertStockOnUnitChange &&
+          Number(stockConversionFactor) > 0;
         await apiFetch(`/products/${editingProduct.id}`, {
           method: 'PATCH',
           body: JSON.stringify({
             name,
             barcode,
             categoryId: categoryId || null,
+            baseUnitId,
+            defaultSaleUnitId: resolvedDefaultSaleUnitId,
+            stockConversionFactor: shouldConvertStock ? stockConversionFactor : undefined,
             purchaseCost,
             sellingPrice,
             reorderThreshold,
             imageUrl,
             taxable,
             isArchived: isArchivedEdit,
-            altUnits,
+            altUnits: cleanedAlts,
           }),
         });
-        showToast('Product updated.');
+        showToast('Product and unit conversions updated.');
       } else {
         await apiFetch('/products', {
           method: 'POST',
@@ -653,12 +682,13 @@ export function ProductsAndUnitsView() {
             name,
             categoryId: categoryId || null,
             baseUnitId,
+            defaultSaleUnitId: resolvedDefaultSaleUnitId,
             purchaseCost,
             sellingPrice,
             reorderThreshold,
             imageUrl,
             taxable,
-            altUnits,
+            altUnits: cleanedAlts,
             openingStock:
               Number(openingQty) > 0 && activeBranchId
                 ? [{ branchId: activeBranchId, quantity: openingQty }]
@@ -716,24 +746,52 @@ export function ProductsAndUnitsView() {
     }
   };
 
-  const handleCreateUnit = async (e: React.FormEvent) => {
+  const handleSaveUnit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/units', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: newUnitCode,
-          name: newUnitName,
-          precision: Number(newUnitPrecision),
-        }),
-      });
+      if (editingUnit) {
+        await apiFetch(`/units/${editingUnit.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            code: newUnitCode,
+            name: newUnitName,
+            precision: Number(newUnitPrecision),
+          }),
+        });
+        showToast('Unit of measure updated.');
+        setEditingUnit(null);
+      } else {
+        await apiFetch('/units', {
+          method: 'POST',
+          body: JSON.stringify({
+            code: newUnitCode,
+            name: newUnitName,
+            precision: Number(newUnitPrecision),
+          }),
+        });
+        showToast('Unit of measure added.');
+      }
       setNewUnitCode('');
       setNewUnitName('');
-      showToast('Unit of measure added.');
+      setNewUnitPrecision('2');
       await loadAll();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to create unit.', 'error');
+      showToast((err as Error)?.message || 'Failed to save unit.', 'error');
     }
+  };
+
+  const startEditUnit = (u: UnitOfMeasure) => {
+    setEditingUnit(u);
+    setNewUnitCode(u.code);
+    setNewUnitName(u.name);
+    setNewUnitPrecision(String(u.precision));
+  };
+
+  const cancelEditUnit = () => {
+    setEditingUnit(null);
+    setNewUnitCode('');
+    setNewUnitName('');
+    setNewUnitPrecision('2');
   };
 
   const resetFilters = () => {
@@ -1439,7 +1497,27 @@ export function ProductsAndUnitsView() {
                               )}
 
                               {visibleCols.productType && (
-                                <td className="py-3 px-3 text-slate-700">{pType}</td>
+                                <td className="py-3 px-3 text-slate-700">
+                                  <div className="flex flex-col gap-0.5">
+                                    <span>{pType}</span>
+                                    {p.units
+                                      .filter((u) => u.unitId !== p.baseUnitId)
+                                      .slice(0, 2)
+                                      .map((u) => (
+                                        <span
+                                          key={u.id}
+                                          className="text-[11px] font-mono text-teal-700"
+                                        >
+                                          1 {u.unit?.code} = {formatQty(u.baseFactor, 2)} {p.baseUnit?.code}
+                                        </span>
+                                      ))}
+                                    {p.units.filter((u) => u.unitId !== p.baseUnitId).length > 2 && (
+                                      <span className="text-[10px] text-slate-400">
+                                        +{p.units.filter((u) => u.unitId !== p.baseUnitId).length - 2} more unit(s)
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
                               )}
 
                               {visibleCols.category && (
@@ -1644,14 +1722,27 @@ export function ProductsAndUnitsView() {
                     <th className="px-4 py-3 font-medium">Code</th>
                     <th className="px-4 py-3 font-medium">Unit Name</th>
                     <th className="px-4 py-3 font-medium text-right">Decimal Precision</th>
+                    {canManage && <th className="px-4 py-3 font-medium text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {units.map((u) => (
-                    <tr key={u.id}>
+                    <tr key={u.id} className={editingUnit?.id === u.id ? 'bg-teal-50/50' : ''}>
                       <td className="px-4 py-3 font-mono font-semibold text-slate-900">{u.code}</td>
                       <td className="px-4 py-3 text-slate-800">{u.name}</td>
                       <td className="px-4 py-3 text-right font-mono text-slate-600">{u.precision}</td>
+                      {canManage && (
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => startEditUnit(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-teal-700 bg-white border border-teal-300 hover:bg-teal-50 rounded"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            Edit
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1659,12 +1750,23 @@ export function ProductsAndUnitsView() {
             </div>
             {canManage && (
               <form
-                onSubmit={handleCreateUnit}
+                onSubmit={handleSaveUnit}
                 className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit"
               >
-                <h3 className="font-display font-semibold text-sm text-slate-900">
-                  Add Unit of Measure
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display font-semibold text-sm text-slate-900">
+                    {editingUnit ? `Edit Unit — ${editingUnit.code}` : 'Add Unit of Measure'}
+                  </h3>
+                  {editingUnit && (
+                    <button
+                      type="button"
+                      onClick={cancelEditUnit}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Unit Code</label>
                   <input
@@ -1704,7 +1806,7 @@ export function ProductsAndUnitsView() {
                   type="submit"
                   className="w-full py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
                 >
-                  Create Unit
+                  {editingUnit ? 'Update Unit' : 'Create Unit'}
                 </button>
               </form>
             )}
@@ -1837,10 +1939,20 @@ export function ProductsAndUnitsView() {
               </label>
               <select
                 required
-                disabled={Boolean(editingProduct)}
                 value={baseUnitId}
-                onChange={(e) => setBaseUnitId(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs disabled:bg-slate-100"
+                onChange={(e) => {
+                  const nextBaseId = e.target.value;
+                  const matchedOldAlt = altUnits.find((a) => a.unitId === nextBaseId);
+                  setBaseUnitId(nextBaseId);
+                  setAltUnits((prev) => prev.filter((a) => a.unitId !== nextBaseId));
+                  if (matchedOldAlt && Number(matchedOldAlt.baseFactor) > 0) {
+                    setStockConversionFactor(matchedOldAlt.baseFactor);
+                  }
+                  if (defaultSaleUnitId === nextBaseId || !altUnits.some((a) => a.unitId === defaultSaleUnitId && a.unitId !== nextBaseId)) {
+                    setDefaultSaleUnitId(nextBaseId);
+                  }
+                }}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
               >
                 {units.map((u) => (
                   <option key={u.id} value={u.id}>
@@ -1849,6 +1961,71 @@ export function ProductsAndUnitsView() {
                 ))}
               </select>
             </div>
+            {editingProduct &&
+              baseUnitId !== editingProduct.baseUnitId &&
+              getProductStockQty(editingProduct) > 0 && (
+                <div className="sm:col-span-2 p-3 rounded-lg border border-amber-200 bg-amber-50/70 space-y-2 text-xs">
+                  <div className="font-medium text-amber-950">
+                    Base unit changed from{' '}
+                    <span className="font-mono font-semibold">{editingProduct.baseUnit?.code}</span> to{' '}
+                    <span className="font-mono font-semibold">
+                      {units.find((u) => u.id === baseUnitId)?.code || 'NEW'}
+                    </span>{' '}
+                    (Current stock: {formatQty(getProductStockQty(editingProduct), 2)}{' '}
+                    {editingProduct.baseUnit?.code})
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-2 text-amber-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={convertStockOnUnitChange}
+                        onChange={(e) => setConvertStockOnUnitChange(e.target.checked)}
+                        className="rounded border-amber-400 text-teal-700"
+                      />
+                      Convert existing stock quantities by multiplier:
+                    </label>
+                    {convertStockOnUnitChange && (
+                      <div className="inline-flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-amber-900">×</span>
+                        <input
+                          type="number"
+                          step="0.001"
+                          min="0.001"
+                          value={stockConversionFactor}
+                          onChange={(e) => setStockConversionFactor(e.target.value)}
+                          className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-xs font-mono"
+                        />
+                        <span className="text-[11px] font-mono text-amber-800">
+                          → {formatQty(getProductStockQty(editingProduct) * (Number(stockConversionFactor) || 0), 2)}{' '}
+                          {units.find((u) => u.id === baseUnitId)?.code}
+                        </span>
+                        {Number(stockConversionFactor) > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const factor = Number(stockConversionFactor);
+                              if (factor > 0) {
+                                setPurchaseCost((prev) => (Number(prev || 0) / factor).toFixed(2));
+                                setSellingPrice((prev) => (Number(prev || 0) / factor).toFixed(2));
+                              }
+                            }}
+                            className="px-2 py-1 text-[11px] font-semibold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded"
+                          >
+                            Divide Cost &amp; Price ÷ {stockConversionFactor}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-amber-800">
+                    Make sure Purchase Cost and Selling Price below are entered per 1{' '}
+                    <span className="font-mono font-semibold">
+                      {units.find((u) => u.id === baseUnitId)?.code || 'base unit'}
+                    </span>{' '}
+                    (not per pack/roll), otherwise profit margins will turn negative.
+                  </div>
+                </div>
+              )}
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Purchase Cost per Base Unit ({currency})
@@ -1876,6 +2053,24 @@ export function ProductsAndUnitsView() {
                 onChange={(e) => setSellingPrice(e.target.value)}
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono"
               />
+              {(() => {
+                const costNum = Number(purchaseCost || 0);
+                const priceNum = Number(sellingPrice || 0);
+                const profit = priceNum - costNum;
+                const margin = priceNum > 0 ? (profit / priceNum) * 100 : 0;
+                if (priceNum <= 0 && costNum <= 0) return null;
+                return (
+                  <p
+                    className={`mt-1 text-[11px] font-mono ${
+                      profit < 0 ? 'text-red-700 font-semibold' : 'text-emerald-700'
+                    }`}
+                  >
+                    {profit < 0
+                      ? `Warning: Selling below cost (${formatMoney(profit, currency)} / ${margin.toFixed(1)}%)`
+                      : `Margin: ${formatMoney(profit, currency)} (${margin.toFixed(1)}%)`}
+                  </p>
+                );
+              })()}
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1987,104 +2182,235 @@ export function ProductsAndUnitsView() {
 
           {/* Alternative Unit Conversions */}
           <div className="border-t border-slate-200 pt-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-semibold text-slate-900">
-                  Alternative Sale / Purchase Unit Conversions
+                  Convertible Sale / Purchase Units
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Example: 1 Roll = 100 Metres, or 1 Pallet = 50 Bags
+                  Sell or buy in larger/smaller units (e.g., 1 Roll = 100 Metres, 1 Packet = 0.5 Kg)
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const usedIds = new Set([baseUnitId, ...altUnits.map((a) => a.unitId)]);
+                  const nextUnit = units.find((u) => !usedIds.has(u.id));
+                  if (!nextUnit) {
+                    showToast('All configured units of measure are already assigned to this product.', 'error');
+                    return;
+                  }
+                  const defaultFactor = 10;
+                  const suggested =
+                    Number(sellingPrice) > 0
+                      ? (Number(sellingPrice) * defaultFactor).toFixed(2)
+                      : '0.00';
                   setAltUnits((prev) => [
                     ...prev,
                     {
-                      unitId: units.find((u) => u.id !== baseUnitId)?.id || '',
-                      baseFactor: '10',
-                      sellingPrice: '0.00',
+                      unitId: nextUnit.id,
+                      baseFactor: String(defaultFactor),
+                      sellingPrice: suggested,
                       barcode: '',
                     },
-                  ])
-                }
+                  ]);
+                }}
                 className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800"
               >
                 <Plus className="w-3.5 h-3.5" />
-                Add Unit Conversion
+                Add Convertible Unit
               </button>
             </div>
 
-            {altUnits.map((alt, idx) => (
-              <div
-                key={idx}
-                className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200"
-              >
-                <div className="col-span-4">
-                  <select
-                    value={alt.unitId}
-                    onChange={(e) =>
-                      setAltUnits((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, unitId: e.target.value } : row))
-                      )
-                    }
-                    className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
-                  >
-                    {units
-                      .filter((u) => u.id !== baseUnitId)
-                      .map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.code} — {u.name}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                <div className="col-span-3">
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
-                    placeholder="Base factor"
-                    value={alt.baseFactor}
-                    onChange={(e) =>
-                      setAltUnits((prev) =>
-                        prev.map((row, i) =>
-                          i === idx ? { ...row, baseFactor: e.target.value } : row
-                        )
-                      )
-                    }
-                    className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
-                  />
-                </div>
-                <div className="col-span-4">
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    placeholder="Unit Price"
-                    value={alt.sellingPrice}
-                    onChange={(e) =>
-                      setAltUnits((prev) =>
-                        prev.map((row, i) =>
-                          i === idx ? { ...row, sellingPrice: e.target.value } : row
-                        )
-                      )
-                    }
-                    className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
-                  />
-                </div>
-                <div className="col-span-1 text-right">
-                  <button
-                    type="button"
-                    onClick={() => setAltUnits((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-slate-400 hover:text-red-600 p-1"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+            {altUnits.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-teal-50/60 border border-teal-200 rounded-lg text-xs">
+                <span className="font-medium text-teal-950">Default unit selected in POS:</span>
+                <select
+                  value={
+                    defaultSaleUnitId === baseUnitId || altUnits.some((a) => a.unitId === defaultSaleUnitId)
+                      ? defaultSaleUnitId
+                      : baseUnitId
+                  }
+                  onChange={(e) => setDefaultSaleUnitId(e.target.value)}
+                  className="bg-white border border-teal-300 rounded px-2.5 py-1 text-xs font-medium text-slate-900"
+                >
+                  {(() => {
+                    const baseU = units.find((u) => u.id === baseUnitId);
+                    return (
+                      <option value={baseUnitId}>
+                        {baseU ? `${baseU.code} — ${baseU.name} (Base)` : 'Base Unit'}
+                      </option>
+                    );
+                  })()}
+                  {altUnits.map((alt, i) => {
+                    const u = units.find((item) => item.id === alt.unitId);
+                    return (
+                      <option key={`${alt.unitId}-${i}`} value={alt.unitId}>
+                        {u ? `${u.code} — ${u.name}` : 'Unit'}
+                      </option>
+                    );
+                  })}
+                </select>
               </div>
-            ))}
+            )}
+
+            {altUnits.map((alt, idx) => {
+              const baseU = units.find((u) => u.id === baseUnitId);
+              const altU = units.find((u) => u.id === alt.unitId);
+              const takenByOthers = new Set(
+                altUnits.filter((_, i) => i !== idx).map((a) => a.unitId)
+              );
+              const factorNum = Number(alt.baseFactor || 0);
+              const suggestedPrice =
+                factorNum > 0 && Number(sellingPrice) > 0
+                  ? (factorNum * Number(sellingPrice)).toFixed(2)
+                  : null;
+
+              return (
+                <div
+                  key={idx}
+                  className="bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-2"
+                >
+                  <div className="grid grid-cols-12 gap-2 items-end">
+                    <div className="col-span-12 sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Convertible Unit
+                      </label>
+                      <select
+                        value={alt.unitId}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setAltUnits((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, unitId: nextId } : row))
+                          );
+                          if (defaultSaleUnitId === alt.unitId) {
+                            setDefaultSaleUnitId(nextId);
+                          }
+                        }}
+                        className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
+                      >
+                        {units
+                          .filter((u) => u.id !== baseUnitId && (!takenByOthers.has(u.id) || u.id === alt.unitId))
+                          .map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.code} — {u.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div className="col-span-5 sm:col-span-3">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Qty in {baseU?.code || 'Base'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        required
+                        placeholder="e.g. 100"
+                        value={alt.baseFactor}
+                        onChange={(e) =>
+                          setAltUnits((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, baseFactor: e.target.value } : row
+                            )
+                          )
+                        }
+                        className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="col-span-5 sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Selling Price ({currency})
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        required
+                        placeholder="Unit Price"
+                        value={alt.sellingPrice}
+                        onChange={(e) =>
+                          setAltUnits((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, sellingPrice: e.target.value } : row
+                            )
+                          )
+                        }
+                        className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1 text-right pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAltUnits((prev) => prev.filter((_, i) => i !== idx));
+                          if (defaultSaleUnitId === alt.unitId) {
+                            setDefaultSaleUnitId(baseUnitId);
+                          }
+                        }}
+                        title="Remove convertible unit"
+                        className="text-slate-400 hover:text-red-600 p-1"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-teal-800">
+                        1 {altU?.code || 'UNIT'} = {alt.baseFactor || '?'} {baseU?.code || 'BASE'}
+                      </span>
+                      {factorNum > 0 && Number(purchaseCost || 0) > 0 && (() => {
+                        const unitCost = factorNum * Number(purchaseCost || 0);
+                        const unitPrice = Number(alt.sellingPrice || 0);
+                        const unitProfit = unitPrice - unitCost;
+                        const unitMargin = unitPrice > 0 ? (unitProfit / unitPrice) * 100 : 0;
+                        return (
+                          <span
+                            className={`font-mono ${
+                              unitProfit < 0 ? 'text-red-700 font-semibold' : 'text-slate-500'
+                            }`}
+                          >
+                            · Cost {formatMoney(unitCost, currency)} ({unitMargin.toFixed(1)}%)
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder="Optional unit barcode"
+                        value={alt.barcode}
+                        onChange={(e) =>
+                          setAltUnits((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, barcode: e.target.value } : row
+                            )
+                          )
+                        }
+                        className="w-36 bg-white border border-slate-200 rounded px-2 py-0.5 text-[11px] font-mono"
+                      />
+                      {suggestedPrice && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAltUnits((prev) =>
+                              prev.map((row, i) =>
+                                i === idx ? { ...row, sellingPrice: suggestedPrice } : row
+                              )
+                            )
+                          }
+                          className="text-[11px] font-medium text-teal-700 hover:text-teal-800 hover:underline whitespace-nowrap"
+                        >
+                          Use {formatMoney(suggestedPrice, currency)}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="flex justify-end gap-3 pt-2">

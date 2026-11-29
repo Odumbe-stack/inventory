@@ -54,7 +54,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'quotations', label: 'Quotations', group: 'Sales', icon: FileCheck, permission: 'pos:sell' },
   { key: 'sales', label: 'Sales History', group: 'Sales', icon: Receipt },
   { key: 'returns', label: 'Returns & Refunds', group: 'Sales', icon: RotateCcw, permission: 'returns:process' },
-  { key: 'shifts', label: 'Cashier Shifts', group: 'Sales', icon: Clock, permission: 'shifts:manage' },
+  { key: 'shifts', label: 'Cash Register', group: 'Sales', icon: Clock, permission: 'shifts:manage' },
   { key: 'products', label: 'Products & Units', group: 'Inventory', icon: Package },
   { key: 'inventory', label: 'Stock & Ledger', group: 'Inventory', icon: Boxes, permission: 'inventory:view' },
   { key: 'transfers', label: 'Branch Transfers', group: 'Inventory', icon: ArrowLeftRight, permission: 'inventory:transfer' },
@@ -83,6 +83,7 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
     activeBranchId,
     setActiveBranchId,
     openShifts,
+    openBranchRegisters,
     rolePreview,
     setRolePreview,
     switchTenant,
@@ -102,6 +103,9 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
   const currentItem = NAV_ITEMS.find((i) => i.key === activeNav);
   const activeBranch = branches.find((b) => b.id === activeBranchId);
   const currentBranchShift = openShifts.find((s) => s.branchId === activeBranchId);
+  const branchOpenRegister = openBranchRegisters[activeBranchId];
+  const otherUserOpenRegister =
+    branchOpenRegister && !currentBranchShift ? branchOpenRegister : undefined;
 
   const handleSelectNav = (key: NavSectionKey) => {
     onNavigate(key);
@@ -295,15 +299,19 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
                 className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 transition-colors ${
                   currentBranchShift
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                    : otherUserOpenRegister
+                      ? 'border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5" />
                 {currentBranchShift
                   ? hasMultipleBranches
-                    ? `Shift Open (${activeBranch?.code || ''})`
-                    : 'Shift Open'
-                  : 'No Open Shift'}
+                    ? `Register Open (${activeBranch?.code || ''})`
+                    : 'Register Open'
+                  : otherUserOpenRegister
+                    ? `Register Locked · ${otherUserOpenRegister.cashierName || otherUserOpenRegister.cashierEmail}`
+                    : 'Register Closed'}
               </button>
             )}
 

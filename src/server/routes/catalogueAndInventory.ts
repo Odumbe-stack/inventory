@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, notInArray, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -24,7 +24,7 @@ import {
   unitsOfMeasure,
   users,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, multiplyQtyByFactor, toCents, toMilli } from '../decimal.ts';
 import { parseProductFile } from '../importParser.ts';
 import { detectImageMimeType, fetchProductImageWithAi } from '../aiImageFetcher.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
@@ -198,8 +198,10 @@ catalogueAndInventoryRouter.post(
         },
       });
     } catch (err: unknown) {
-      const status = (err as { statusCode?: number })?.statusCode || 500;
       const message = (err as Error)?.message || 'Failed to fetch product image with AI.';
+      const status =
+        (err as { statusCode?: number })?.statusCode ||
+        (message.includes('GEMINI_API_KEY') ? 422 : 500);
       if (status >= 500) {
         console.error('AI image fetch error:', err);
       }
@@ -325,6 +327,72 @@ catalogueAndInventoryRouter.post(
   }
 );
 
+catalogueAndInventoryRouter.patch(
+  '/units/:id',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('products:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const unitId = req.params.id;
+      const { code, name, precision } = req.body;
+
+      const [existing] = await db
+        .select()
+        .from(unitsOfMeasure)
+        .where(and(eq(unitsOfMeasure.id, unitId), eq(unitsOfMeasure.tenantId, tenantId)));
+
+      if (!existing) {
+        return res.status(404).json({ error: 'Unit of measure not found.' });
+      }
+
+      const nextCode = code !== undefined ? String(code).trim().toUpperCase() : existing.code;
+      const nextName = name !== undefined ? String(name).trim() : existing.name;
+      const nextPrecision =
+        precision !== undefined ? Math.min(3, Math.max(0, Math.round(Number(precision) || 0))) : existing.precision;
+
+      if (!nextCode || !nextName) {
+        return res.status(400).json({ error: 'Unit code and name are required.' });
+      }
+
+      const [updated] = await db
+        .update(unitsOfMeasure)
+        .set({
+          code: nextCode,
+          name: nextName,
+          precision: nextPrecision,
+        })
+        .where(and(eq(unitsOfMeasure.id, unitId), eq(unitsOfMeasure.tenantId, tenantId)))
+        .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'UNIT_UPDATED',
+        entityType: 'unit_of_measure',
+        entityId: updated.id,
+        summary: {
+          previousCode: existing.code,
+          newCode: updated.code,
+          previousName: existing.name,
+          newName: updated.name,
+          precision: updated.precision,
+        },
+      });
+
+      res.json({ data: updated });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === '23505') {
+        return res.status(409).json({ error: 'A unit with this code already exists.' });
+      }
+      console.error('Error updating unit:', err);
+      res.status(500).json({ error: 'Failed to update unit.' });
+    }
+  }
+);
+
 // Products (List with units, category, and branch balances)
 catalogueAndInventoryRouter.get('/products', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {
@@ -400,6 +468,7 @@ catalogueAndInventoryRouter.post(
         description,
         categoryId,
         baseUnitId,
+        defaultSaleUnitId,
         purchaseCost,
         sellingPrice,
         taxable = true,
@@ -422,6 +491,39 @@ catalogueAndInventoryRouter.post(
       }
 
       const safeImageUrl = sanitizeImageUrl(imageUrl);
+
+      const cleanAlts: Array<{
+        unitId: string;
+        baseFactor: string;
+        sellingPrice: string;
+        barcode: string | null;
+        isDefaultPurchaseUnit: boolean;
+      }> = [];
+      const seenAltIds = new Set<string>();
+      if (Array.isArray(altUnits)) {
+        for (const alt of altUnits) {
+          if (!alt?.unitId || alt.unitId === baseUnitId || seenAltIds.has(alt.unitId)) continue;
+          const factorMilli = toMilli(alt.baseFactor);
+          const altPriceCents = toCents(alt.sellingPrice);
+          if (factorMilli <= 0 || altPriceCents < 0) {
+            return res.status(422).json({ error: 'Unit conversion factor must be positive and price non-negative.' });
+          }
+          seenAltIds.add(alt.unitId);
+          cleanAlts.push({
+            unitId: alt.unitId,
+            baseFactor: fromMilli(factorMilli),
+            sellingPrice: fromCents(altPriceCents),
+            barcode: alt.barcode?.trim() || null,
+            isDefaultPurchaseUnit: Boolean(alt.isDefaultPurchaseUnit),
+          });
+        }
+      }
+
+      const resolvedDefaultSaleUnitId =
+        typeof defaultSaleUnitId === 'string' &&
+        (defaultSaleUnitId === baseUnitId || cleanAlts.some((a) => a.unitId === defaultSaleUnitId))
+          ? defaultSaleUnitId
+          : baseUnitId;
 
       const created = await db.transaction(async (tx) => {
         const [prod] = await tx
@@ -450,30 +552,22 @@ catalogueAndInventoryRouter.post(
           baseFactor: '1.000',
           sellingPrice: fromCents(priceCents),
           barcode: barcode?.trim() || null,
-          isDefaultSaleUnit: true,
+          isDefaultSaleUnit: resolvedDefaultSaleUnitId === baseUnitId,
           isDefaultPurchaseUnit: true,
         });
 
         // Insert configured alternative units (e.g. 1 roll = 100 metres)
-        if (Array.isArray(altUnits)) {
-          for (const alt of altUnits) {
-            if (!alt.unitId || alt.unitId === baseUnitId) continue;
-            const factorMilli = toMilli(alt.baseFactor);
-            const altPriceCents = toCents(alt.sellingPrice);
-            if (factorMilli <= 0 || altPriceCents < 0) {
-              throw new Error('INVALID_UNIT_CONVERSION');
-            }
-            await tx.insert(productUnits).values({
-              tenantId,
-              productId: prod.id,
-              unitId: alt.unitId,
-              baseFactor: fromMilli(factorMilli),
-              sellingPrice: fromCents(altPriceCents),
-              barcode: alt.barcode?.trim() || null,
-              isDefaultSaleUnit: false,
-              isDefaultPurchaseUnit: Boolean(alt.isDefaultPurchaseUnit),
-            });
-          }
+        for (const alt of cleanAlts) {
+          await tx.insert(productUnits).values({
+            tenantId,
+            productId: prod.id,
+            unitId: alt.unitId,
+            baseFactor: alt.baseFactor,
+            sellingPrice: alt.sellingPrice,
+            barcode: alt.barcode,
+            isDefaultSaleUnit: resolvedDefaultSaleUnitId === alt.unitId,
+            isDefaultPurchaseUnit: alt.isDefaultPurchaseUnit,
+          });
         }
 
         // Initialize inventory_balances for all tenant branches
@@ -562,6 +656,9 @@ catalogueAndInventoryRouter.patch(
         barcode,
         description,
         categoryId,
+        baseUnitId,
+        defaultSaleUnitId,
+        stockConversionFactor,
         purchaseCost,
         sellingPrice,
         taxable,
@@ -571,16 +668,79 @@ catalogueAndInventoryRouter.patch(
         altUnits,
       } = req.body;
 
+      const nextBaseUnitId =
+        typeof baseUnitId === 'string' && baseUnitId.trim() ? baseUnitId.trim() : existing.baseUnitId;
+
+      const tenantUnits = await db
+        .select({ id: unitsOfMeasure.id, code: unitsOfMeasure.code })
+        .from(unitsOfMeasure)
+        .where(eq(unitsOfMeasure.tenantId, tenantId));
+      const validUnitMap = new Map(tenantUnits.map((u) => [u.id, u.code]));
+
+      if (!validUnitMap.has(nextBaseUnitId)) {
+        return res.status(400).json({ error: 'Selected base unit was not found in this business.' });
+      }
+
+      const cleanAlts: Array<{
+        unitId: string;
+        baseFactor: string;
+        sellingPrice: string;
+        barcode: string | null;
+        isDefaultPurchaseUnit: boolean;
+      }> = [];
+
+      if (Array.isArray(altUnits)) {
+        const seenAltIds = new Set<string>();
+        for (const alt of altUnits) {
+          if (!alt?.unitId || alt.unitId === nextBaseUnitId || seenAltIds.has(alt.unitId)) continue;
+          if (!validUnitMap.has(alt.unitId)) {
+            return res.status(400).json({ error: 'One or more alternative units do not exist in this business.' });
+          }
+          const factorMilli = toMilli(alt.baseFactor);
+          const altPriceCents = toCents(alt.sellingPrice);
+          if (factorMilli <= 0 || altPriceCents < 0) {
+            return res.status(422).json({
+              error: 'Unit conversion factor must be greater than 0 and selling price cannot be negative.',
+            });
+          }
+          seenAltIds.add(alt.unitId);
+          cleanAlts.push({
+            unitId: alt.unitId,
+            baseFactor: fromMilli(factorMilli),
+            sellingPrice: fromCents(altPriceCents),
+            barcode: alt.barcode?.trim() || null,
+            isDefaultPurchaseUnit: Boolean(alt.isDefaultPurchaseUnit),
+          });
+        }
+      }
+
+      const conversionMilli =
+        nextBaseUnitId !== existing.baseUnitId && stockConversionFactor !== undefined && stockConversionFactor !== null && stockConversionFactor !== ''
+          ? toMilli(stockConversionFactor)
+          : 0;
+
+      if (
+        nextBaseUnitId !== existing.baseUnitId &&
+        stockConversionFactor !== undefined &&
+        stockConversionFactor !== null &&
+        stockConversionFactor !== '' &&
+        conversionMilli <= 0
+      ) {
+        return res.status(422).json({ error: 'Stock conversion multiplier must be greater than 0.' });
+      }
+
       const updated = await db.transaction(async (tx) => {
         const nextPrice = sellingPrice !== undefined ? fromCents(toCents(sellingPrice)) : existing.sellingPrice;
+        const nextBarcode = barcode !== undefined ? barcode?.trim() || null : existing.barcode;
         const nextImageUrl = imageUrl !== undefined ? sanitizeImageUrl(imageUrl) : existing.imageUrl;
         const [prod] = await tx
           .update(products)
           .set({
             name: name?.trim() || existing.name,
-            barcode: barcode !== undefined ? barcode?.trim() || null : existing.barcode,
+            barcode: nextBarcode,
             description: description !== undefined ? description?.trim() || null : existing.description,
             categoryId: categoryId !== undefined ? categoryId || null : existing.categoryId,
+            baseUnitId: nextBaseUnitId,
             purchaseCost: purchaseCost !== undefined ? fromCents(toCents(purchaseCost)) : existing.purchaseCost,
             sellingPrice: nextPrice,
             taxable: typeof taxable === 'boolean' ? taxable : existing.taxable,
@@ -592,44 +752,142 @@ catalogueAndInventoryRouter.patch(
           .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)))
           .returning();
 
-        // Sync base product_units selling price
-        await tx
-          .update(productUnits)
-          .set({ sellingPrice: nextPrice })
-          .where(
-            and(
-              eq(productUnits.tenantId, tenantId),
-              eq(productUnits.productId, productId),
-              eq(productUnits.unitId, existing.baseUnitId)
+        let resolvedDefaultSaleUnitId = nextBaseUnitId;
+        if (typeof defaultSaleUnitId === 'string' && defaultSaleUnitId.trim()) {
+          if (
+            defaultSaleUnitId === nextBaseUnitId ||
+            (Array.isArray(altUnits) && cleanAlts.some((a) => a.unitId === defaultSaleUnitId))
+          ) {
+            resolvedDefaultSaleUnitId = defaultSaleUnitId;
+          }
+        } else if (!Array.isArray(altUnits)) {
+          const existingDefault = await tx
+            .select({ unitId: productUnits.unitId })
+            .from(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, productId),
+                eq(productUnits.isDefaultSaleUnit, true)
+              )
             )
-          );
+            .limit(1);
+          if (existingDefault[0]?.unitId && existingDefault[0].unitId !== existing.baseUnitId) {
+            resolvedDefaultSaleUnitId = existingDefault[0].unitId;
+          }
+        }
 
         if (Array.isArray(altUnits)) {
-          // Upsert alternative units cleanly
-          for (const alt of altUnits) {
-            if (!alt.unitId || alt.unitId === existing.baseUnitId) continue;
-            const factorMilli = toMilli(alt.baseFactor);
-            const altPriceCents = toCents(alt.sellingPrice);
-            if (factorMilli <= 0 || altPriceCents < 0) continue;
+          const keepUnitIds = [nextBaseUnitId, ...cleanAlts.map((a) => a.unitId)];
+          await tx
+            .delete(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, productId),
+                notInArray(productUnits.unitId, keepUnitIds)
+              )
+            );
+        } else if (nextBaseUnitId !== existing.baseUnitId) {
+          await tx
+            .delete(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, productId),
+                eq(productUnits.unitId, existing.baseUnitId)
+              )
+            );
+        }
 
+        // Upsert base unit entry
+        await tx
+          .insert(productUnits)
+          .values({
+            tenantId,
+            productId,
+            unitId: nextBaseUnitId,
+            baseFactor: '1.000',
+            sellingPrice: nextPrice,
+            barcode: nextBarcode,
+            isDefaultSaleUnit: resolvedDefaultSaleUnitId === nextBaseUnitId,
+            isDefaultPurchaseUnit: true,
+          })
+          .onConflictDoUpdate({
+            target: [productUnits.productId, productUnits.unitId],
+            set: {
+              baseFactor: '1.000',
+              sellingPrice: nextPrice,
+              barcode: nextBarcode,
+              isDefaultSaleUnit: resolvedDefaultSaleUnitId === nextBaseUnitId,
+              isDefaultPurchaseUnit: true,
+            },
+          });
+
+        if (Array.isArray(altUnits)) {
+          for (const alt of cleanAlts) {
             await tx
               .insert(productUnits)
               .values({
                 tenantId,
                 productId,
                 unitId: alt.unitId,
-                baseFactor: fromMilli(factorMilli),
-                sellingPrice: fromCents(altPriceCents),
-                barcode: alt.barcode?.trim() || null,
+                baseFactor: alt.baseFactor,
+                sellingPrice: alt.sellingPrice,
+                barcode: alt.barcode,
+                isDefaultSaleUnit: resolvedDefaultSaleUnitId === alt.unitId,
+                isDefaultPurchaseUnit: alt.isDefaultPurchaseUnit,
               })
               .onConflictDoUpdate({
                 target: [productUnits.productId, productUnits.unitId],
                 set: {
-                  baseFactor: fromMilli(factorMilli),
-                  sellingPrice: fromCents(altPriceCents),
-                  barcode: alt.barcode?.trim() || null,
+                  baseFactor: alt.baseFactor,
+                  sellingPrice: alt.sellingPrice,
+                  barcode: alt.barcode,
+                  isDefaultSaleUnit: resolvedDefaultSaleUnitId === alt.unitId,
+                  isDefaultPurchaseUnit: alt.isDefaultPurchaseUnit,
                 },
               });
+          }
+        }
+
+        // Optionally scale existing branch stock balances when switching base stock unit
+        if (nextBaseUnitId !== existing.baseUnitId && conversionMilli > 0 && conversionMilli !== 1000) {
+          const bals = await tx
+            .select()
+            .from(inventoryBalances)
+            .where(and(eq(inventoryBalances.tenantId, tenantId), eq(inventoryBalances.productId, productId)));
+
+          const prevCode = validUnitMap.get(existing.baseUnitId) || 'OLD';
+          const nextCode = validUnitMap.get(nextBaseUnitId) || 'NEW';
+
+          for (const bal of bals) {
+            const currentMilli = toMilli(bal.quantity);
+            if (currentMilli === 0) continue;
+            const convertedMilli = multiplyQtyByFactor(currentMilli, conversionMilli);
+            const deltaMilli = convertedMilli - currentMilli;
+            if (deltaMilli === 0) continue;
+
+            await tx
+              .update(inventoryBalances)
+              .set({
+                quantity: fromMilli(convertedMilli),
+                updatedAt: new Date(),
+              })
+              .where(eq(inventoryBalances.id, bal.id));
+
+            await tx.insert(stockMovements).values({
+              tenantId,
+              branchId: bal.branchId,
+              productId,
+              quantityDelta: fromMilli(deltaMilli),
+              balanceAfter: fromMilli(convertedMilli),
+              movementType: 'adjustment',
+              sourceType: 'unit_conversion',
+              sourceId: prod.id,
+              reason: `Base unit changed ${prevCode} → ${nextCode} (×${fromMilli(conversionMilli)})`,
+              actorUserId: req.dbUser!.id,
+            });
           }
         }
 
@@ -644,6 +902,8 @@ catalogueAndInventoryRouter.patch(
             sku: prod.sku,
             previousName: existing.name,
             newName: prod.name,
+            previousBaseUnitId: existing.baseUnitId,
+            newBaseUnitId: prod.baseUnitId,
             previousCost: existing.purchaseCost,
             newCost: prod.purchaseCost,
             previousPrice: existing.sellingPrice,

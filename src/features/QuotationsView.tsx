@@ -954,11 +954,19 @@ export function QuotationsView() {
                               }}
                               className="bg-white border border-slate-300 rounded px-2 py-1 text-xs"
                             >
-                              {line.product.units.map((u) => (
-                                <option key={u.unitId} value={u.unitId}>
-                                  {u.unit?.code || 'UNIT'}
-                                </option>
-                              ))}
+                              {line.product.units.map((u) => {
+                                const factor = Number(u.baseFactor);
+                                const baseCode = line.product.baseUnit?.code || '';
+                                const label =
+                                  factor !== 1 && baseCode
+                                    ? `${u.unit?.code || 'UNIT'} (×${formatQty(factor, 2)} ${baseCode})`
+                                    : u.unit?.code || 'UNIT';
+                                return (
+                                  <option key={u.unitId} value={u.unitId}>
+                                    {label}
+                                  </option>
+                                );
+                              })}
                             </select>
                           </td>
                           <td className="py-2 px-2 text-right">

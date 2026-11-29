@@ -1,4 +1,4 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
 
@@ -74,5 +74,62 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+function createMockDb(): NodePgDatabase<typeof schema> {
+  const createChain = (result: unknown = []) => {
+    const promise = Promise.resolve(result);
+    const handler: ProxyHandler<Record<string, unknown>> = {
+      get(_target, prop) {
+        if (prop === 'then') return promise.then.bind(promise);
+        if (prop === 'catch') return promise.catch.bind(promise);
+        if (prop === 'finally') return promise.finally.bind(promise);
+        return () => new Proxy({}, handler);
+      },
+    };
+    return new Proxy({}, handler);
+  };
+
+  const noOpQuery = {
+    findMany: async () => [],
+    findFirst: async () => null,
+    findUnique: async () => null,
+  };
+
+  const mockDb: Record<string, unknown> = {
+    select: () => createChain([]),
+    selectDistinct: () => createChain([]),
+    insert: () => createChain([]),
+    update: () => createChain([]),
+    delete: () => createChain([]),
+    execute: async () => ({ rows: [] }),
+    transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(mockDb),
+    query: new Proxy({}, { get: () => noOpQuery }),
+  };
+
+  return new Proxy(mockDb, {
+    get(target, prop) {
+      if (prop in target) return target[prop as string];
+      return () => createChain([]);
+    },
+  }) as unknown as NodePgDatabase<typeof schema>;
+}
+
+const hasDbConfig = Boolean(
+  (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim() ||
+    process.env.SQL_HOST?.trim()
+);
+
+let db: NodePgDatabase<typeof schema>;
+if (hasDbConfig) {
+  try {
+    const pool = createPool();
+    db = drizzle(pool, { schema });
+  } catch (err) {
+    console.warn('[AI Studio] Database connection failed — using mock:', err);
+    db = createMockDb();
+  }
+} else {
+  console.warn('[AI Studio] Database not connected — using mock');
+  db = createMockDb();
+}
+
+export { db };

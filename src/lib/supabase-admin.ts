@@ -1,23 +1,54 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
-const supabaseKey = (
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_ANON_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  ''
-).trim();
+function isValidHttpUrl(value: string): boolean {
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
 
-export const isServerSupabaseAuthConfigured = Boolean(supabaseUrl && supabaseKey);
+function pickFirstValidUrl(...candidates: Array<string | undefined>): string {
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim();
+    if (isValidHttpUrl(trimmed)) return trimmed;
+  }
+  return '';
+}
 
-const supabaseAdminClient: SupabaseClient | null = isServerSupabaseAuthConfigured
-  ? createClient(supabaseUrl, supabaseKey, {
+function pickFirstValidKey(...candidates: Array<string | undefined>): string {
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim();
+    if (trimmed && !/\s/.test(trimmed) && !trimmed.includes('=')) return trimmed;
+  }
+  return '';
+}
+
+const supabaseUrl = pickFirstValidUrl(process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL);
+const supabaseKey = pickFirstValidKey(
+  process.env.SUPABASE_SERVICE_ROLE_KEY,
+  process.env.SUPABASE_ANON_KEY,
+  process.env.VITE_SUPABASE_ANON_KEY
+);
+
+let supabaseAdminClient: SupabaseClient | null = null;
+if (supabaseUrl && supabaseKey) {
+  try {
+    supabaseAdminClient = createClient(supabaseUrl, supabaseKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
       },
-    })
-  : null;
+    });
+  } catch (err) {
+    console.warn('[AI Studio] Invalid Supabase admin configuration:', err);
+    supabaseAdminClient = null;
+  }
+}
+
+export const isServerSupabaseAuthConfigured = Boolean(supabaseAdminClient);
 
 export interface VerifiedAuthIdentity {
   uid: string;
