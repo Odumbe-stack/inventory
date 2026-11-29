@@ -1,15 +1,15 @@
+import 'dotenv/config';
+
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import dotenv from 'dotenv';
+import { checkDatabaseConnection } from './src/db/index.ts';
 import { authAndTenantsRouter } from './src/server/routes/authAndTenants.ts';
 import { catalogueAndInventoryRouter } from './src/server/routes/catalogueAndInventory.ts';
 import { posAndSalesRouter } from './src/server/routes/posAndSales.ts';
 import { purchasingAndContactsRouter } from './src/server/routes/purchasingAndContacts.ts';
 import { quotationsRouter } from './src/server/routes/quotations.ts';
 import { reportsAndAuditRouter } from './src/server/routes/reportsAndAudit.ts';
-
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,8 +28,24 @@ app.use((_req, res, next) => {
 });
 
 // Versioned REST API (/api/v1)
-app.get('/api/v1/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'hims-api', timestamp: new Date().toISOString() });
+app.get('/api/v1/health', async (_req, res) => {
+  try {
+    await checkDatabaseConnection();
+    return res.status(200).json({
+      status: 'ok',
+      service: 'hims-api',
+      database: 'connected',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('[Health] PostgreSQL connectivity check failed:', error);
+    return res.status(503).json({
+      status: 'error',
+      service: 'hims-api',
+      database: 'unavailable',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 app.use('/api/v1', authAndTenantsRouter);
