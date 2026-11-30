@@ -105,13 +105,41 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
   const canAdjust = hasPermission('inventory:adjust');
   const canTransfer = hasPermission('inventory:transfer');
 
+  const selectedAdjProduct = products.find((p) => p.id === adjProductId);
+  const selectedAdjUnit = selectedAdjProduct?.baseUnit?.code || 'PCS';
+  const effectiveAdjBranchId = adjBranchId || activeBranchId;
+  const selectedAdjBalance =
+    balances.find(
+      (b) => b.branchId === effectiveAdjBranchId && b.productId === adjProductId
+    ) ||
+    selectedAdjProduct?.balances?.find((b) => b.branchId === effectiveAdjBranchId);
+  const currentAdjStock = Number(selectedAdjBalance?.quantity || 0);
+  const parsedAdjInput = Number(adjQty);
+  const hasValidAdjInput = adjQty.trim() !== '' && Number.isFinite(parsedAdjInput);
+  const computedAdjNewStock = !hasValidAdjInput
+    ? currentAdjStock
+    : adjType === 'stock_count'
+      ? parsedAdjInput
+      : adjType === 'damage'
+        ? currentAdjStock - parsedAdjInput
+        : currentAdjStock + parsedAdjInput;
+  const computedAdjDelta = computedAdjNewStock - currentAdjStock;
+
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasValidAdjInput) {
+      showToast('Enter a valid numeric quantity.', 'error');
+      return;
+    }
+    if (adjType === 'adjustment' && parsedAdjInput === 0) {
+      showToast('Enter a non-zero quantity to add or deduct.', 'error');
+      return;
+    }
     try {
       await apiFetch('/inventory/adjustments', {
         method: 'POST',
         body: JSON.stringify({
-          branchId: adjBranchId || activeBranchId,
+          branchId: effectiveAdjBranchId,
           productId: adjProductId,
           adjustmentType: adjType,
           quantity: adjQty,
@@ -227,6 +255,9 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
               onClick={() => {
                 setAdjBranchId(activeBranchId);
                 setAdjProductId(products[0]?.id || '');
+                setAdjType('adjustment');
+                setAdjQty('');
+                setAdjReason('');
                 setAdjustModalOpen(true);
               }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
@@ -330,16 +361,35 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setHistoryProduct({ id: b.productId, name: b.productName || b.sku || '' })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-teal-200 bg-teal-50/60 rounded text-teal-800 hover:bg-teal-100/70"
-                          >
-                            <History className="w-3 h-3" />
-                            History
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {canAdjust && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdjBranchId(b.branchId);
+                                  setAdjProductId(b.productId);
+                                  setAdjType('adjustment');
+                                  setAdjQty('');
+                                  setAdjReason('');
+                                  setAdjustModalOpen(true);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 bg-white rounded text-slate-700 hover:bg-slate-50"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" />
+                                Adjust
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHistoryProduct({ id: b.productId, name: b.productName || b.sku || '' })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-teal-200 bg-teal-50/60 rounded text-teal-800 hover:bg-teal-100/70"
+                            >
+                              <History className="w-3 h-3" />
+                              History
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -536,22 +586,59 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             </select>
           </div>
 
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600">Current Stock On Hand</span>
+              <span className="font-mono font-semibold text-slate-900">
+                {formatQty(currentAdjStock, 2)} {selectedAdjUnit}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600">New Stock After Adjustment</span>
+              <span
+                className={`font-mono font-bold ${
+                  !activeTenant?.allowNegativeStock && computedAdjNewStock < 0
+                    ? 'text-red-700'
+                    : computedAdjDelta > 0
+                      ? 'text-emerald-700'
+                      : computedAdjDelta < 0
+                        ? 'text-amber-700'
+                        : 'text-slate-800'
+                }`}
+              >
+                {formatQty(computedAdjNewStock, 2)} {selectedAdjUnit}
+                {computedAdjDelta !== 0 && (
+                  <span className="ml-1.5 font-normal">
+                    ({computedAdjDelta > 0 ? '+' : ''}
+                    {formatQty(computedAdjDelta, 2)})
+                  </span>
+                )}
+              </span>
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               {adjType === 'stock_count'
-                ? 'Counted Physical Quantity (Base Units)'
+                ? `Counted Physical Quantity (${selectedAdjUnit})`
                 : adjType === 'damage'
-                  ? 'Damaged Quantity to Quarantine (Base Units)'
-                  : 'Quantity Delta (+ to add, - to deduct in Base Units)'}
+                  ? `Damaged Quantity to Quarantine (${selectedAdjUnit})`
+                  : `Quantity to Add / Deduct (${selectedAdjUnit})`}
             </label>
             <input
               type="number"
-              step="0.001"
+              step="0.01"
               required
+              placeholder={adjType === 'adjustment' ? 'e.g. 17 to add, -5 to deduct' : '0'}
               value={adjQty}
               onChange={(e) => setAdjQty(e.target.value)}
               className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono"
             />
+            {adjType === 'adjustment' && (
+              <p className="mt-1 text-[11px] text-slate-500">
+                Current stock ({formatQty(currentAdjStock, 2)} {selectedAdjUnit}) is kept intact — enter only the difference.
+              </p>
+            )}
           </div>
 
           <div>
@@ -643,8 +730,8 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             <label className="block text-xs font-medium text-slate-700 mb-1">Quantity (Base Units)</label>
             <input
               type="number"
-              step="0.001"
-              min="0.001"
+              step="0.01"
+              min="0.01"
               required
               value={trfQty}
               onChange={(e) => setTrfQty(e.target.value)}

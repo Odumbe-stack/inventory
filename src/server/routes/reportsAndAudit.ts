@@ -321,7 +321,7 @@ reportsAndAuditRouter.get(
       const rows = Array.from(byProduct.values()).map((r) => {
         const netRev = r.grossRevenueCents - r.returnsCents;
         const grossProfit = netRev - r.costCents;
-        const marginPct = netRev > 0 ? ((grossProfit / netRev) * 100).toFixed(1) : '0.0';
+        const marginPct = netRev > 0 ? ((grossProfit / netRev) * 100).toFixed(2) : '0.00';
         return {
           productId: r.productId,
           sku: r.sku,
@@ -358,8 +358,8 @@ reportsAndAuditRouter.get(
             grossProfit: fromCents(totalGrossProfitCents),
             grossMarginPercent:
               totalNetRevenueCents > 0
-                ? ((totalGrossProfitCents / totalNetRevenueCents) * 100).toFixed(1)
-                : '0.0',
+                ? ((totalGrossProfitCents / totalNetRevenueCents) * 100).toFixed(2)
+                : '0.00',
             operatingExpensesSeparate: fromCents(totalExpensesCents),
           },
           rows,

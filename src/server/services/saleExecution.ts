@@ -174,7 +174,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
     if (!bal) {
       [bal] = await tx
         .insert(inventoryBalances)
-        .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.000' })
+        .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.00' })
         .returning();
     }
 

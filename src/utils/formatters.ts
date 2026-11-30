@@ -7,12 +7,12 @@ export function formatMoney(amount: string | number | null | undefined, currency
   })}`;
 }
 
-export function formatQty(qty: string | number | null | undefined, precision = 2): string {
+export function formatQty(qty: string | number | null | undefined, _precision = 2): string {
   const num = Number(qty ?? 0);
-  if (Number.isNaN(num)) return '0';
+  if (Number.isNaN(num)) return '0.00';
   return num.toLocaleString('en-US', {
-    minimumFractionDigits: precision,
-    maximumFractionDigits: precision,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
   });
 }
 

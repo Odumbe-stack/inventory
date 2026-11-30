@@ -21,6 +21,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useWorkspacePanel } from '../ui/Modal';
 
 export type NavSectionKey =
   | 'dashboard'
@@ -92,6 +93,9 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
   } = useAuth();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const workspacePanel = useWorkspacePanel();
+  const hasActivePanel = Boolean(workspacePanel?.hasActivePanel);
+  const setHostEl = workspacePanel?.setHostEl;
 
   const hasMultipleBranches = branches.length > 1;
   const visibleItems = NAV_ITEMS.filter(
@@ -330,7 +334,8 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
-          {children}
+          <div ref={setHostEl} className={hasActivePanel ? 'space-y-4' : 'hidden'} />
+          <div className={hasActivePanel ? 'hidden' : ''}>{children}</div>
         </main>
       </div>
     </div>

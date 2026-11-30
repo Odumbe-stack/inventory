@@ -426,7 +426,7 @@ purchasingAndContactsRouter.post(
             if (!bal) {
               [bal] = await tx
                 .insert(inventoryBalances)
-                .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.000' })
+                .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.00' })
                 .returning();
             }
 
@@ -514,6 +514,352 @@ purchasingAndContactsRouter.post(
       }
       console.error('Error recording goods receipt:', err);
       res.status(500).json({ error: 'Failed to record goods receipt.' });
+    }
+  }
+);
+
+// POST /api/v1/purchases - Direct Purchase (record items bought without a prior PO and immediately add to stock)
+purchasingAndContactsRouter.post(
+  '/purchases',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('purchasing:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const {
+        branchId,
+        supplierId,
+        invoiceNumber,
+        notes,
+        paymentStatus = 'paid',
+        paidAmount,
+        paymentMethod = 'cash',
+        paymentReference,
+        updateProductCost = false,
+        items,
+      } = req.body;
+
+      if (!branchId || !UUID_REGEX.test(String(branchId))) {
+        return res.status(400).json({ error: 'Valid receiving branch is required.' });
+      }
+      if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'At least one purchased item is required.' });
+      }
+
+      const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
+      if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+
+      const cleanSupplierId =
+        typeof supplierId === 'string' && supplierId.trim() && supplierId.trim() !== 'walk-in'
+          ? supplierId.trim()
+          : null;
+      if (cleanSupplierId && !UUID_REGEX.test(cleanSupplierId)) {
+        return res.status(400).json({ error: 'Invalid supplier ID.' });
+      }
+
+      const allowedPaymentMethods = new Set(['cash', 'mpesa', 'bank_transfer', 'cheque']);
+      const normalizedMethod = allowedPaymentMethods.has(String(paymentMethod))
+        ? String(paymentMethod)
+        : 'cash';
+
+      const result = await db.transaction(async (tx) => {
+        let resolvedSupplier;
+        if (cleanSupplierId) {
+          const [sup] = await tx
+            .select()
+            .from(suppliers)
+            .where(and(eq(suppliers.id, cleanSupplierId), eq(suppliers.tenantId, tenantId)));
+          if (!sup) throw new Error('SUPPLIER_NOT_FOUND');
+          resolvedSupplier = sup;
+        } else {
+          const [walkIn] = await tx
+            .select()
+            .from(suppliers)
+            .where(and(eq(suppliers.tenantId, tenantId), eq(suppliers.name, 'Walk-in / Direct Purchase')));
+          if (walkIn) {
+            resolvedSupplier = walkIn;
+          } else {
+            const [createdWalkIn] = await tx
+              .insert(suppliers)
+              .values({
+                tenantId,
+                name: 'Walk-in / Direct Purchase',
+                paymentTerms: 'Cash on Delivery',
+                notes: 'Auto-created for direct cash/walk-in stock purchases',
+              })
+              .returning();
+            resolvedSupplier = createdWalkIn;
+          }
+        }
+
+        let totalAmountCents = 0;
+        const prepared: Array<{
+          productId: string;
+          unitId: string;
+          qtyMilli: number;
+          baseQtyAddedMilli: number;
+          factorMilli: number;
+          unitCostCents: number;
+          lineTotalCents: number;
+        }> = [];
+
+        for (const item of items) {
+          if (!item?.productId || !UUID_REGEX.test(String(item.productId))) {
+            throw new Error('INVALID_PURCHASE_LINE');
+          }
+          const [prod] = await tx
+            .select()
+            .from(products)
+            .where(and(eq(products.id, item.productId), eq(products.tenantId, tenantId)));
+          if (!prod) throw new Error('PRODUCT_NOT_FOUND');
+
+          const targetUnitId =
+            item.unitId && UUID_REGEX.test(String(item.unitId)) ? String(item.unitId) : prod.baseUnitId;
+
+          const [prodUnit] = await tx
+            .select()
+            .from(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, prod.id),
+                eq(productUnits.unitId, targetUnitId)
+              )
+            );
+
+          if (!prodUnit && targetUnitId !== prod.baseUnitId) {
+            throw new Error('INVALID_PURCHASE_UNIT');
+          }
+
+          const rawQtyMilli = toMilli(item.quantity ?? item.orderedQty);
+          const qtyMilli = toMilli(fromMilli(rawQtyMilli));
+          const unitCostCents = toCents(item.unitCost);
+          if (qtyMilli <= 0 || unitCostCents < 0) {
+            throw new Error('INVALID_PURCHASE_LINE');
+          }
+
+          const factorMilli = prodUnit ? toMilli(prodUnit.baseFactor) : 1000;
+          const baseQtyAddedMilli = multiplyQtyByFactor(qtyMilli, factorMilli);
+          if (baseQtyAddedMilli <= 0) {
+            throw new Error('INVALID_PURCHASE_LINE');
+          }
+
+          const lineTotalCents = multiplyQtyByMoney(qtyMilli, unitCostCents);
+          totalAmountCents += lineTotalCents;
+
+          prepared.push({
+            productId: prod.id,
+            unitId: targetUnitId,
+            qtyMilli,
+            baseQtyAddedMilli,
+            factorMilli,
+            unitCostCents,
+            lineTotalCents,
+          });
+        }
+
+        let paidCents = 0;
+        if (paymentStatus === 'paid') {
+          paidCents = totalAmountCents;
+        } else if (paymentStatus === 'credit') {
+          paidCents = 0;
+        } else if (paymentStatus === 'partial') {
+          paidCents = toCents(paidAmount);
+          if (paidCents < 0 || paidCents > totalAmountCents) {
+            throw new Error('INVALID_PAID_AMOUNT');
+          }
+        } else {
+          throw new Error('INVALID_PAYMENT_STATUS');
+        }
+
+        const poCountRes = await tx
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(purchaseOrders)
+          .where(eq(purchaseOrders.tenantId, tenantId));
+        let poSeq = Number(poCountRes[0]?.count || 0) + 1;
+        let purNumber = `PUR-2026-${String(poSeq).padStart(4, '0')}`;
+        while (true) {
+          const [dup] = await tx
+            .select({ id: purchaseOrders.id })
+            .from(purchaseOrders)
+            .where(and(eq(purchaseOrders.tenantId, tenantId), eq(purchaseOrders.poNumber, purNumber)));
+          if (!dup) break;
+          poSeq += 1;
+          purNumber = `PUR-2026-${String(poSeq).padStart(4, '0')}`;
+        }
+
+        const grnCountRes = await tx
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(goodsReceipts)
+          .where(eq(goodsReceipts.tenantId, tenantId));
+        let grnSeq = Number(grnCountRes[0]?.count || 0) + 1;
+        let receiptNo = `GRN-2026-${String(grnSeq).padStart(4, '0')}`;
+        while (true) {
+          const [dupGrn] = await tx
+            .select({ id: goodsReceipts.id })
+            .from(goodsReceipts)
+            .where(and(eq(goodsReceipts.tenantId, tenantId), eq(goodsReceipts.receiptNo, receiptNo)));
+          if (!dupGrn) break;
+          grnSeq += 1;
+          receiptNo = `GRN-2026-${String(grnSeq).padStart(4, '0')}`;
+        }
+
+        const cleanInvoice = cleanOptionalStr(invoiceNumber);
+        const cleanNotes = cleanOptionalStr(notes);
+
+        const [po] = await tx
+          .insert(purchaseOrders)
+          .values({
+            tenantId,
+            branchId,
+            supplierId: resolvedSupplier.id,
+            poNumber: purNumber,
+            status: 'received',
+            totalAmount: fromCents(totalAmountCents),
+            receivedAmount: fromCents(totalAmountCents),
+            paidAmount: fromCents(paidCents),
+            invoiceNumber: cleanInvoice,
+            notes: cleanNotes || 'Direct purchase (no prior PO)',
+            createdBy: req.dbUser!.id,
+          })
+          .returning();
+
+        const [grn] = await tx
+          .insert(goodsReceipts)
+          .values({
+            tenantId,
+            branchId,
+            purchaseOrderId: po.id,
+            receiptNo,
+            notes: cleanNotes || `Direct purchase ${purNumber}`,
+            receivedBy: req.dbUser!.id,
+          })
+          .returning();
+
+        for (const line of prepared) {
+          const [poItem] = await tx
+            .insert(purchaseOrderItems)
+            .values({
+              tenantId,
+              purchaseOrderId: po.id,
+              productId: line.productId,
+              unitId: line.unitId,
+              orderedQty: fromMilli(line.qtyMilli),
+              receivedQty: fromMilli(line.qtyMilli),
+              unitCost: fromCents(line.unitCostCents),
+              lineTotal: fromCents(line.lineTotalCents),
+            })
+            .returning();
+
+          await tx.insert(goodsReceiptItems).values({
+            tenantId,
+            goodsReceiptId: grn.id,
+            poItemId: poItem.id,
+            productId: line.productId,
+            unitId: line.unitId,
+            acceptedQty: fromMilli(line.qtyMilli),
+            rejectedQty: '0.00',
+            baseQtyAdded: fromMilli(line.baseQtyAddedMilli),
+          });
+
+          let [bal] = await tx
+            .select()
+            .from(inventoryBalances)
+            .where(
+              and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, branchId),
+                eq(inventoryBalances.productId, line.productId)
+              )
+            );
+
+          if (!bal) {
+            [bal] = await tx
+              .insert(inventoryBalances)
+              .values({ tenantId, branchId, productId: line.productId, quantity: '0.00' })
+              .returning();
+          }
+
+          const newQtyMilli = toMilli(bal.quantity) + line.baseQtyAddedMilli;
+          await tx
+            .update(inventoryBalances)
+            .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
+            .where(eq(inventoryBalances.id, bal.id));
+
+          await tx.insert(stockMovements).values({
+            tenantId,
+            branchId,
+            productId: line.productId,
+            quantityDelta: fromMilli(line.baseQtyAddedMilli),
+            balanceAfter: fromMilli(newQtyMilli),
+            movementType: 'purchase_receipt',
+            sourceType: 'goods_receipt',
+            sourceId: grn.id,
+            reason: `Direct Purchase ${purNumber}${cleanInvoice ? ` (Inv: ${cleanInvoice})` : ''}`,
+            actorUserId: req.dbUser!.id,
+          });
+
+          if (Boolean(updateProductCost) && line.unitCostCents > 0 && line.factorMilli > 0) {
+            const baseCostCents = Math.round((line.unitCostCents * 1000) / line.factorMilli);
+            await tx
+              .update(products)
+              .set({ purchaseCost: fromCents(baseCostCents) })
+              .where(and(eq(products.id, line.productId), eq(products.tenantId, tenantId)));
+          }
+        }
+
+        if (paidCents > 0) {
+          await tx.insert(supplierPayments).values({
+            tenantId,
+            supplierId: resolvedSupplier.id,
+            purchaseOrderId: po.id,
+            amount: fromCents(paidCents),
+            method: normalizedMethod,
+            reference: cleanOptionalStr(paymentReference),
+            notes: cleanNotes || `Direct purchase ${purNumber}`,
+            paidBy: req.dbUser!.id,
+          });
+        }
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'DIRECT_PURCHASE_RECORDED',
+          entityType: 'purchase_order',
+          entityId: po.id,
+          summary: {
+            poNumber: purNumber,
+            receiptNo,
+            supplier: resolvedSupplier.name,
+            totalAmount: po.totalAmount,
+            paidAmount: po.paidAmount,
+            itemCount: prepared.length,
+          },
+        });
+
+        return { purchase: po, receipt: grn };
+      });
+
+      res.status(201).json({ data: result });
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message;
+      if (msg === 'SUPPLIER_NOT_FOUND' || msg === 'PRODUCT_NOT_FOUND') {
+        return res.status(404).json({ error: 'Supplier or product not found.' });
+      }
+      if (msg === 'INVALID_PURCHASE_UNIT' || msg === 'INVALID_PURCHASE_LINE') {
+        return res.status(422).json({ error: 'Purchased quantity must be positive and unit cost non-negative.' });
+      }
+      if (msg === 'INVALID_PAID_AMOUNT') {
+        return res.status(422).json({ error: 'Paid amount must be between 0.00 and the purchase total.' });
+      }
+      if (msg === 'INVALID_PAYMENT_STATUS') {
+        return res.status(422).json({ error: 'Invalid payment status.' });
+      }
+      console.error('Error recording direct purchase:', err);
+      res.status(500).json({ error: 'Failed to record direct purchase.' });
     }
   }
 );

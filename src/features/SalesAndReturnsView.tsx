@@ -736,7 +736,7 @@ export function SalesAndReturnsView({
           return s.notes || '';
         case 'profitMargin': {
           const { profit, marginPct } = getSaleMarginMetrics(s);
-          return `${marginPct.toFixed(1)}% (${formatMoney(profit, currency)})`;
+          return `${marginPct.toFixed(2)}% (${formatMoney(profit, currency)})`;
         }
         default:
           return '';
@@ -1033,7 +1033,7 @@ export function SalesAndReturnsView({
       .filter(([, val]) => Number(val.qty) > 0)
       .map(([saleItemId, val]) => ({
         saleItemId,
-        quantity: Number(val.qty).toFixed(3),
+        quantity: Number(val.qty).toFixed(2),
         condition: val.condition,
       }));
 
@@ -1763,7 +1763,7 @@ export function SalesAndReturnsView({
                                       }`}
                                       title={`Net COGS: ${formatMoney(margin.cogs, currency)}`}
                                     >
-                                      {margin.marginPct.toFixed(1)}% ({formatMoney(margin.profit, currency)})
+                                      {margin.marginPct.toFixed(2)}% ({formatMoney(margin.profit, currency)})
                                     </td>
                                   );
                                 }
@@ -2220,7 +2220,7 @@ export function SalesAndReturnsView({
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.001"
+                            step="0.01"
                             min="0"
                             max={remaining}
                             disabled={remaining <= 0}

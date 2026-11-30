@@ -484,9 +484,9 @@ export function ProductsAndUnitsView() {
     setDefaultSaleUnitId(currentDefaultSale);
     setConvertStockOnUnitChange(false);
     setStockConversionFactor('1');
-    setPurchaseCost(p.purchaseCost);
-    setSellingPrice(p.sellingPrice);
-    setReorderThreshold(p.reorderThreshold);
+    setPurchaseCost(Number(p.purchaseCost || 0).toFixed(2));
+    setSellingPrice(Number(p.sellingPrice || 0).toFixed(2));
+    setReorderThreshold(Number(p.reorderThreshold || 0).toFixed(2));
     setImageUrl(p.imageUrl || null);
     setTaxable(p.taxable);
     setIsArchivedEdit(p.isArchived);
@@ -495,8 +495,8 @@ export function ProductsAndUnitsView() {
         .filter((u) => u.unitId !== p.baseUnitId)
         .map((u) => ({
           unitId: u.unitId,
-          baseFactor: u.baseFactor,
-          sellingPrice: u.sellingPrice,
+          baseFactor: Number(u.baseFactor || 1).toFixed(2),
+          sellingPrice: Number(u.sellingPrice || 0).toFixed(2),
           barcode: u.barcode || '',
         }))
     );
@@ -523,9 +523,9 @@ export function ProductsAndUnitsView() {
     setDefaultSaleUnitId(currentDefaultSale);
     setConvertStockOnUnitChange(false);
     setStockConversionFactor('1');
-    setPurchaseCost(p.purchaseCost);
-    setSellingPrice(p.sellingPrice);
-    setReorderThreshold(p.reorderThreshold);
+    setPurchaseCost(Number(p.purchaseCost || 0).toFixed(2));
+    setSellingPrice(Number(p.sellingPrice || 0).toFixed(2));
+    setReorderThreshold(Number(p.reorderThreshold || 0).toFixed(2));
     setImageUrl(p.imageUrl || null);
     setTaxable(p.taxable);
     setIsArchivedEdit(false);
@@ -535,8 +535,8 @@ export function ProductsAndUnitsView() {
         .filter((u) => u.unitId !== p.baseUnitId)
         .map((u) => ({
           unitId: u.unitId,
-          baseFactor: u.baseFactor,
-          sellingPrice: u.sellingPrice,
+          baseFactor: Number(u.baseFactor || 1).toFixed(2),
+          sellingPrice: Number(u.sellingPrice || 0).toFixed(2),
           barcode: '',
         }))
     );
@@ -1946,7 +1946,7 @@ export function ProductsAndUnitsView() {
                   setBaseUnitId(nextBaseId);
                   setAltUnits((prev) => prev.filter((a) => a.unitId !== nextBaseId));
                   if (matchedOldAlt && Number(matchedOldAlt.baseFactor) > 0) {
-                    setStockConversionFactor(matchedOldAlt.baseFactor);
+                    setStockConversionFactor(Number(matchedOldAlt.baseFactor).toFixed(2));
                   }
                   if (defaultSaleUnitId === nextBaseId || !altUnits.some((a) => a.unitId === defaultSaleUnitId && a.unitId !== nextBaseId)) {
                     setDefaultSaleUnitId(nextBaseId);
@@ -1989,8 +1989,8 @@ export function ProductsAndUnitsView() {
                         <span className="font-mono text-amber-900">×</span>
                         <input
                           type="number"
-                          step="0.001"
-                          min="0.001"
+                          step="0.01"
+                          min="0.01"
                           value={stockConversionFactor}
                           onChange={(e) => setStockConversionFactor(e.target.value)}
                           className="w-24 bg-white border border-amber-300 rounded px-2 py-1 text-xs font-mono"
@@ -2066,8 +2066,8 @@ export function ProductsAndUnitsView() {
                     }`}
                   >
                     {profit < 0
-                      ? `Warning: Selling below cost (${formatMoney(profit, currency)} / ${margin.toFixed(1)}%)`
-                      : `Margin: ${formatMoney(profit, currency)} (${margin.toFixed(1)}%)`}
+                      ? `Warning: Selling below cost (${formatMoney(profit, currency)} / ${margin.toFixed(2)}%)`
+                      : `Margin: ${formatMoney(profit, currency)} (${margin.toFixed(2)}%)`}
                   </p>
                 );
               })()}
@@ -2078,7 +2078,7 @@ export function ProductsAndUnitsView() {
               </label>
               <input
                 type="number"
-                step="0.001"
+                step="0.01"
                 min="0"
                 value={reorderThreshold}
                 onChange={(e) => setReorderThreshold(e.target.value)}
@@ -2092,7 +2092,7 @@ export function ProductsAndUnitsView() {
                 </label>
                 <input
                   type="number"
-                  step="0.001"
+                  step="0.01"
                   min="0"
                   value={openingQty}
                   onChange={(e) => setOpeningQty(e.target.value)}
@@ -2304,8 +2304,8 @@ export function ProductsAndUnitsView() {
                       </label>
                       <input
                         type="number"
-                        step="0.001"
-                        min="0.001"
+                        step="0.01"
+                        min="0.01"
                         required
                         placeholder="e.g. 100"
                         value={alt.baseFactor}
@@ -2372,7 +2372,7 @@ export function ProductsAndUnitsView() {
                               unitProfit < 0 ? 'text-red-700 font-semibold' : 'text-slate-500'
                             }`}
                           >
-                            · Cost {formatMoney(unitCost, currency)} ({unitMargin.toFixed(1)}%)
+                            · Cost {formatMoney(unitCost, currency)} ({unitMargin.toFixed(2)}%)
                           </span>
                         );
                       })()}
@@ -2491,7 +2491,7 @@ export function ProductsAndUnitsView() {
               className="w-full px-3.5 py-2 text-left hover:bg-slate-50 hover:text-slate-900 flex items-center gap-2.5"
             >
               <Database className="w-4 h-4 text-slate-500" />
-              Add or edit opening stock
+              Adjust / Add Stock
             </button>
           )}
           <button

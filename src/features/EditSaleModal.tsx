@@ -326,7 +326,7 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
           items: lines.map((l) => ({
             productId: l.productId,
             unitId: l.unitId,
-            quantity: Number(l.quantity).toFixed(3),
+            quantity: Number(l.quantity).toFixed(2),
             unitPrice: Number(l.unitPrice).toFixed(2),
             discount: Number(l.discount || 0).toFixed(2),
           })),
@@ -501,8 +501,8 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
                       <td className="px-2 py-2 text-right">
                         <input
                           type="number"
-                          step="0.001"
-                          min="0.001"
+                          step="0.01"
+                          min="0.01"
                           required
                           value={line.quantity}
                           onChange={(e) =>
@@ -724,7 +724,7 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
                     summary.estimatedProfit < 0 ? 'text-red-700' : 'text-emerald-700'
                   }`}
                 >
-                  <span>Est. Gross Profit ({summary.estimatedMarginPct.toFixed(1)}%)</span>
+                  <span>Est. Gross Profit ({summary.estimatedMarginPct.toFixed(2)}%)</span>
                   <span className="font-mono">{formatMoney(summary.estimatedProfit, currency)}</span>
                 </div>
                 <label className="flex items-start gap-2 pt-1 text-[11px] text-slate-700 cursor-pointer">

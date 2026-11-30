@@ -656,7 +656,7 @@ export function QuickProductModal({
           ? [
               {
                 unitId: altUnitId,
-                baseFactor: Number(altBaseFactor).toFixed(3),
+                baseFactor: Number(altBaseFactor).toFixed(2),
                 sellingPrice: Number(altSellingPrice || Number(sellingPrice) * Number(altBaseFactor)).toFixed(2),
               },
             ]
@@ -670,12 +670,12 @@ export function QuickProductModal({
           baseUnitId,
           purchaseCost: Number(purchaseCost || 0).toFixed(2),
           sellingPrice: Number(sellingPrice || 0).toFixed(2),
-          reorderThreshold: '5.000',
+          reorderThreshold: '5.00',
           imageUrl,
           taxable: true,
           altUnits: altUnitsPayload,
           openingStock: activeBranchId
-            ? [{ branchId: activeBranchId, quantity: Number(openingQty || 0).toFixed(3) }]
+            ? [{ branchId: activeBranchId, quantity: Number(openingQty || 0).toFixed(2) }]
             : [],
         }),
       });
@@ -774,7 +774,7 @@ export function QuickProductModal({
             <label className="block font-medium text-slate-700 mb-1">Opening Stock</label>
             <input
               type="number"
-              step="0.001"
+              step="0.01"
               min="0"
               value={openingQty}
               onChange={(e) => setOpeningQty(e.target.value)}
@@ -835,8 +835,8 @@ export function QuickProductModal({
                 <label className="block text-[11px] text-slate-600 mb-1">Qty in {baseUnitCode}</label>
                 <input
                   type="number"
-                  step="0.001"
-                  min="0.001"
+                  step="0.01"
+                  min="0.01"
                   value={altBaseFactor}
                   onChange={(e) => setAltBaseFactor(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
@@ -1790,7 +1790,7 @@ export function CalculatorModal({ open, onClose }: { open: boolean; onClose: () 
       const fn = new Function(`return (${expr})`);
       const val = Number(fn());
       if (Number.isFinite(val)) {
-        setExpr(String(Number(val.toFixed(4))));
+        setExpr(String(Number(val.toFixed(2))));
       }
     } catch {
       setExpr('Error');

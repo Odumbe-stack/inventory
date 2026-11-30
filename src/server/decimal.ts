@@ -35,10 +35,10 @@ export function toMilli(val: string | number | null | undefined): number {
 
 export function fromMilli(milli: number): string {
   const neg = milli < 0;
-  const abs = Math.round(Math.abs(milli));
-  const whole = Math.floor(abs / 1000);
-  const frac = String(abs % 1000).padStart(3, '0');
-  return `${neg ? '-' : ''}${whole}.${frac}`;
+  const qtyCents = Math.round(Math.abs(milli) / 10);
+  const whole = Math.floor(qtyCents / 100);
+  const frac = String(qtyCents % 100).padStart(2, '0');
+  return `${neg && qtyCents > 0 ? '-' : ''}${whole}.${frac}`;
 }
 
 export function multiplyQtyByMoney(qtyMilli: number, priceCents: number): number {

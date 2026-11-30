@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ArrowRight, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
 import type { NavSectionKey } from '../components/layout/AppShell';
@@ -62,6 +62,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (k: NavSectionKey) =
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showLowStockAlerts, setShowLowStockAlerts] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -215,7 +216,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (k: NavSectionKey) =
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Low Stock Alerts */}
             <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display font-semibold text-sm text-slate-900">
                     Reorder &amp; Stock Alerts
@@ -226,23 +227,50 @@ export function DashboardView({ onNavigate }: { onNavigate: (k: NavSectionKey) =
                       : 'Products at or below configured reorder threshold'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('inventory')}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800"
-                >
-                  Open Stock Ledger
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-3">
+                  {data.lowStockAlerts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLowStockAlerts((prev) => !prev)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg"
+                    >
+                      {showLowStockAlerts ? (
+                        <>
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          Hide Low Stock
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          Show Low Stock ({data.lowStockAlerts.length})
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('inventory')}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800"
+                  >
+                    Open Stock Ledger
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               {data.lowStockAlerts.length === 0 ? (
                 <div className="p-8 text-center text-sm text-slate-500">
                   All products are currently above reorder thresholds.
                 </div>
+              ) : !showLowStockAlerts ? (
+                <div className="p-6 text-center text-xs text-slate-500">
+                  {data.lowStockAlerts.length} low or out-of-stock SKU
+                  {data.lowStockAlerts.length === 1 ? '' : 's'} hidden by default to keep the
+                  dashboard uncluttered. Click <span className="font-semibold text-amber-800">Show Low Stock</span> above to inspect.
+                </div>
               ) : (
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
                   <table className="w-full text-left text-xs border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 bg-slate-50">
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                         <th className="px-4 py-2.5 font-medium">SKU / Product</th>
                         {hasMultipleBranches && <th className="px-4 py-2.5 font-medium">Branch</th>}

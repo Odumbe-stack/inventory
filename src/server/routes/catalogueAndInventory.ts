@@ -937,7 +937,11 @@ catalogueAndInventoryRouter.post(
 
       const tenantId = req.tenant!.id;
       const productId = req.params.id;
-      const { entries } = req.body;
+      const { entries, mode = 'set', reason } = req.body || {};
+
+      if (mode !== 'adjust' && mode !== 'set') {
+        return res.status(400).json({ error: 'Invalid stock update mode.' });
+      }
 
       if (!Array.isArray(entries) || entries.length === 0) {
         return res.status(400).json({ error: 'At least one branch stock entry is required.' });
@@ -952,13 +956,20 @@ catalogueAndInventoryRouter.post(
         return res.status(404).json({ error: 'Product not found.' });
       }
 
+      const customReason = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+
       const result = await db.transaction(async (tx) => {
         const tenantBranches = await tx
           .select()
           .from(branches)
           .where(eq(branches.tenantId, tenantId));
         const validBranchMap = new Map(tenantBranches.map((b) => [b.id, b]));
-        const changes: Array<{ branchCode: string; previousQty: string; newQty: string }> = [];
+        const changes: Array<{
+          branchCode: string;
+          previousQty: string;
+          deltaQty: string;
+          newQty: string;
+        }> = [];
 
         for (const entry of entries) {
           const branchId = String(entry.branchId || '').trim();
@@ -967,9 +978,9 @@ catalogueAndInventoryRouter.post(
             throw new Error('BRANCH_NOT_FOUND');
           }
 
-          const targetMilli = toMilli(entry.quantity ?? 0);
-          if (!req.tenant!.allowNegativeStock && targetMilli < 0) {
-            throw new Error('NEGATIVE_STOCK_DISALLOWED');
+          const rawQty = entry.quantity ?? 0;
+          if (!Number.isFinite(Number(rawQty))) {
+            throw new Error('INVALID_QUANTITY');
           }
 
           let [bal] = await tx
@@ -984,9 +995,15 @@ catalogueAndInventoryRouter.post(
             );
 
           const currentMilli = bal ? toMilli(bal.quantity) : 0;
-          const deltaMilli = targetMilli - currentMilli;
+          const inputMilli = toMilli(rawQty);
+          const deltaMilli = mode === 'adjust' ? inputMilli : inputMilli - currentMilli;
+          const targetMilli = mode === 'adjust' ? currentMilli + deltaMilli : inputMilli;
 
-          if (!bal) {
+          if (!req.tenant!.allowNegativeStock && targetMilli < 0) {
+            throw new Error('NEGATIVE_STOCK_DISALLOWED');
+          }
+
+          if (!bal && (mode === 'set' || deltaMilli !== 0)) {
             [bal] = await tx
               .insert(inventoryBalances)
               .values({
@@ -996,7 +1013,7 @@ catalogueAndInventoryRouter.post(
                 quantity: fromMilli(targetMilli),
               })
               .returning();
-          } else if (deltaMilli !== 0) {
+          } else if (bal && deltaMilli !== 0) {
             await tx
               .update(inventoryBalances)
               .set({
@@ -1019,24 +1036,48 @@ catalogueAndInventoryRouter.post(
               )
               .limit(1);
 
+            const movementType =
+              mode === 'adjust'
+                ? existingMov
+                  ? 'adjustment'
+                  : 'opening'
+                : existingMov
+                  ? 'stock_count'
+                  : 'opening';
+            const sourceType =
+              mode === 'adjust'
+                ? existingMov
+                  ? 'stock_adjustment'
+                  : 'opening_stock'
+                : existingMov
+                  ? 'opening_stock_edit'
+                  : 'opening_stock';
+            const defaultReason =
+              mode === 'adjust'
+                ? existingMov
+                  ? `Stock adjusted (${deltaMilli > 0 ? '+' : ''}${fromMilli(deltaMilli)}) from Products`
+                  : 'Initial opening stock set'
+                : existingMov
+                  ? 'Opening / stock quantity updated from Products'
+                  : 'Initial opening stock set';
+
             await tx.insert(stockMovements).values({
               tenantId,
               branchId,
               productId,
               quantityDelta: fromMilli(deltaMilli),
               balanceAfter: fromMilli(targetMilli),
-              movementType: existingMov ? 'stock_count' : 'opening',
-              sourceType: existingMov ? 'opening_stock_edit' : 'opening_stock',
+              movementType,
+              sourceType,
               sourceId: prod.id,
-              reason: existingMov
-                ? 'Opening / stock quantity updated from Products'
-                : 'Initial opening stock set',
+              reason: customReason || defaultReason,
               actorUserId: req.dbUser!.id,
             });
 
             changes.push({
               branchCode: br.code,
               previousQty: fromMilli(currentMilli),
+              deltaQty: fromMilli(deltaMilli),
               newQty: fromMilli(targetMilli),
             });
           }
@@ -1047,11 +1088,13 @@ catalogueAndInventoryRouter.post(
             tenantId,
             actorUserId: req.dbUser!.id,
             actorEmail: req.dbUser!.email,
-            action: 'PRODUCT_OPENING_STOCK_UPDATED',
+            action: mode === 'adjust' ? 'PRODUCT_STOCK_ADJUSTED' : 'PRODUCT_OPENING_STOCK_UPDATED',
             entityType: 'product',
             entityId: prod.id,
             summary: {
               sku: prod.sku,
+              mode,
+              reason: customReason,
               changes,
             },
           });
@@ -1066,8 +1109,11 @@ catalogueAndInventoryRouter.post(
       if (msg === 'BRANCH_NOT_FOUND') {
         return res.status(404).json({ error: 'Selected branch was not found in this business.' });
       }
+      if (msg === 'INVALID_QUANTITY') {
+        return res.status(422).json({ error: 'Enter a valid numeric stock quantity.' });
+      }
       if (msg === 'NEGATIVE_STOCK_DISALLOWED') {
-        return res.status(422).json({ error: 'Opening stock cannot be negative.' });
+        return res.status(409).json({ error: 'Stock cannot go below zero under current business policy.' });
       }
       console.error('Error updating opening stock:', err);
       res.status(500).json({ error: 'Failed to update opening stock.' });
@@ -1996,7 +2042,7 @@ catalogueAndInventoryRouter.get(
       );
 
       const enriched = balRows.map((b) => {
-        const ledgerSum = ledgerMap.get(`${b.branchId}:${b.productId}`) ?? '0.000';
+        const ledgerSum = ledgerMap.get(`${b.branchId}:${b.productId}`) ?? '0.00';
         const diff = toMilli(b.quantity) - toMilli(ledgerSum);
         return {
           ...b,
@@ -2075,6 +2121,10 @@ catalogueAndInventoryRouter.post(
         return res.status(400).json({ error: 'Branch, product, quantity, and mandatory reason are required.' });
       }
 
+      if (!Number.isFinite(Number(quantity))) {
+        return res.status(422).json({ error: 'Enter a valid numeric adjustment quantity.' });
+      }
+
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) {
         return res.status(404).json({ error: 'Branch not found.' });
@@ -2103,7 +2153,7 @@ catalogueAndInventoryRouter.post(
         if (!bal) {
           [bal] = await tx
             .insert(inventoryBalances)
-            .values({ tenantId, branchId, productId, quantity: '0.000' })
+            .values({ tenantId, branchId, productId, quantity: '0.00' })
             .returning();
         }
 
@@ -2122,6 +2172,8 @@ catalogueAndInventoryRouter.post(
           deltaMilli = -inputMilli;
           damagedDeltaMilli = inputMilli;
           movementType = 'damage';
+        } else if (deltaMilli === 0) {
+          throw new Error('ZERO_ADJUSTMENT');
         }
 
         const newBalanceMilli = currentMilli + deltaMilli;
@@ -2183,8 +2235,13 @@ catalogueAndInventoryRouter.post(
       if (msg === 'NEGATIVE_STOCK_DISALLOWED') {
         return res.status(409).json({ error: 'Adjustment would result in negative stock, which is disabled by business policy.' });
       }
-      if (msg === 'NEGATIVE_COUNT' || msg === 'INVALID_DAMAGE_QTY') {
-        return res.status(422).json({ error: 'Invalid adjustment quantity.' });
+      if (msg === 'NEGATIVE_COUNT' || msg === 'INVALID_DAMAGE_QTY' || msg === 'ZERO_ADJUSTMENT') {
+        return res.status(422).json({
+          error:
+            msg === 'ZERO_ADJUSTMENT'
+              ? 'Adjustment quantity cannot be zero.'
+              : 'Invalid adjustment quantity.',
+        });
       }
       console.error('Error adjusting stock:', err);
       res.status(500).json({ error: 'Failed to record stock adjustment.' });
@@ -2303,7 +2360,7 @@ catalogueAndInventoryRouter.post(
             tenantId,
             branchId: toBranchId,
             productId,
-            quantity: '0.000',
+            quantity: '0.00',
             inTransitQuantity: fromMilli(qtyMilli),
           });
         }

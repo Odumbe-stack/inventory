@@ -327,7 +327,7 @@ export function QuotationsView() {
         items: lines.map((l) => ({
           productId: l.product.id,
           unitId: l.unitId,
-          quantity: Number(l.quantity || 0).toFixed(3),
+          quantity: Number(l.quantity || 0).toFixed(2),
           unitPrice: l.unitPrice !== '' ? Number(l.unitPrice || 0).toFixed(2) : '0.00',
           discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
         })),
@@ -896,7 +896,7 @@ export function QuotationsView() {
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      In stock: {formatQty(stock, 1)} {p.baseUnit?.code || 'PCS'}
+                      In stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
                     </div>
                   </button>
                 );

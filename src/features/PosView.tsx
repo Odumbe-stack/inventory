@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { useWorkspacePanel } from '../components/ui/Modal';
 import { ReceiptModal } from '../components/ui/ReceiptModal';
 import { formatMoney, formatQty } from '../utils/formatters';
 import {
@@ -74,6 +75,9 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     refreshSession,
   } = useAuth();
   const { showToast } = useToast();
+  const workspacePanel = useWorkspacePanel();
+  const hasActivePanel = Boolean(workspacePanel?.hasActivePanel);
+  const setHostEl = workspacePanel?.setHostEl;
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -489,7 +493,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
           items: cartSummary.computedLines.map((l) => ({
             productId: l.product.id,
             unitId: l.unitId,
-            quantity: Number(l.quantity || 0).toFixed(3),
+            quantity: Number(l.quantity || 0).toFixed(2),
             unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
             savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
             discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
@@ -608,7 +612,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
           items: cartSummary.computedLines.map((l) => ({
             productId: l.product.id,
             unitId: l.unitId,
-            quantity: Number(l.quantity || 0).toFixed(3),
+            quantity: Number(l.quantity || 0).toFixed(2),
             unitPrice: l.unitPrice.toFixed(2),
             discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
           })),
@@ -656,7 +660,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
 
   return (
-    <div className="h-screen flex flex-col bg-slate-100 text-slate-900 overflow-hidden select-none">
+    <div
+      className={
+        hasActivePanel
+          ? 'min-h-screen flex flex-col bg-slate-100 text-slate-900'
+          : 'h-screen flex flex-col bg-slate-100 text-slate-900 overflow-hidden select-none'
+      }
+    >
       {/* POS Top Bar */}
       <header className="h-14 bg-white border-b border-slate-200 px-3 lg:px-4 flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -775,8 +785,20 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         </div>
       </header>
 
+      {/* Inline Workspace Panel Host (Checkout, Receipt, Recent Sales, Register, Calculator, etc.) */}
+      <div
+        ref={setHostEl}
+        className={hasActivePanel ? 'flex-1 overflow-y-auto p-4 lg:p-6 max-w-6xl w-full mx-auto' : 'hidden'}
+      />
+
       {/* Main Split Terminal */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 overflow-hidden">
+      <div
+        className={
+          hasActivePanel
+            ? 'hidden'
+            : 'flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 overflow-hidden'
+        }
+      >
         {/* LEFT: Customer, Search/Barcode, Cart Table & Totals */}
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl flex flex-col min-h-0 overflow-hidden">
           {/* Customer & Barcode Search Toolbar */}
@@ -970,8 +992,8 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                           </button>
                           <input
                             type="number"
-                            step="0.001"
-                            min="0.001"
+                            step="0.01"
+                            min="0.01"
                             value={line.quantity}
                             onChange={(e) =>
                               setCart((prev) =>
@@ -1394,7 +1416,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-500 hover:bg-teal-50'
                                 }`}
                               >
-                                {uCode} · {uPrice > 0 ? formatQty(uPrice, 0) : '—'}
+                                {uCode} · {uPrice > 0 ? formatQty(uPrice, 2) : '—'}
                               </button>
                             );
                           })}
@@ -1421,7 +1443,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       </div>
 
       {/* Bottom POS Action & Payment Bar */}
-      <footer className="bg-white border-t border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <footer
+        className={
+          hasActivePanel
+            ? 'hidden'
+            : 'bg-white border-t border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0'
+        }
+      >
         {/* Left Sale Lifecycle Buttons */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button

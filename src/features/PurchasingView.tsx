@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, PackageCheck, CreditCard, Trash2, Pencil } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, PackageCheck, CreditCard, Trash2, Pencil, Search, AlertTriangle, X, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
@@ -13,6 +13,13 @@ interface PoDraftItem {
   unitCost: string;
 }
 
+interface DirectPurchaseDraftItem {
+  productId: string;
+  unitId: string;
+  quantity: string;
+  unitCost: string;
+}
+
 export function PurchasingView() {
   const { activeTenant, activeBranchId, branches, hasPermission, apiFetch } = useAuth();
   const { showToast } = useToast();
@@ -23,13 +30,35 @@ export function PurchasingView() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [listSearch, setListSearch] = useState('');
+
   // New PO Modal
   const [poModalOpen, setPoModalOpen] = useState(false);
   const [poSupplierId, setPoSupplierId] = useState('');
+  const [poSupplierSearch, setPoSupplierSearch] = useState('');
   const [poBranchId, setPoBranchId] = useState(activeBranchId);
   const [poInvoice, setPoInvoice] = useState('');
   const [poNotes, setPoNotes] = useState('');
   const [poItems, setPoItems] = useState<PoDraftItem[]>([]);
+  const [poProductSearch, setPoProductSearch] = useState('');
+  const [poLowStockOnly, setPoLowStockOnly] = useState(false);
+
+  // Direct Purchase Modal (buy without prior PO and add straight to stock)
+  const [dpModalOpen, setDpModalOpen] = useState(false);
+  const [dpSupplierId, setDpSupplierId] = useState('walk-in');
+  const [dpSupplierSearch, setDpSupplierSearch] = useState('');
+  const [dpBranchId, setDpBranchId] = useState(activeBranchId);
+  const [dpInvoice, setDpInvoice] = useState('');
+  const [dpNotes, setDpNotes] = useState('');
+  const [dpItems, setDpItems] = useState<DirectPurchaseDraftItem[]>([]);
+  const [dpProductSearch, setDpProductSearch] = useState('');
+  const [dpLowStockOnly, setDpLowStockOnly] = useState(false);
+  const [dpPaymentStatus, setDpPaymentStatus] = useState<'paid' | 'partial' | 'credit'>('paid');
+  const [dpPaidAmount, setDpPaidAmount] = useState('');
+  const [dpPaymentMethod, setDpPaymentMethod] = useState<'cash' | 'mpesa' | 'bank_transfer' | 'cheque'>('cash');
+  const [dpPaymentRef, setDpPaymentRef] = useState('');
+  const [dpUpdateProductCost, setDpUpdateProductCost] = useState(false);
+  const [dpSubmitting, setDpSubmitting] = useState(false);
 
   // Goods Receipt Modal
   const [receivePo, setReceivePo] = useState<PurchaseOrder | null>(null);
@@ -85,29 +114,308 @@ export function PurchasingView() {
   const canManagePO = hasPermission('purchasing:manage');
   const canReceive = hasPermission('purchasing:receive');
 
+  const getBranchStock = useCallback(
+    (p: Product, branchId: string) => {
+      const bal = p.balances.find((b) => b.branchId === branchId);
+      return Number(bal?.quantity || 0);
+    },
+    []
+  );
+
+  const filteredSuppliersForPo = useMemo(() => {
+    const q = poSupplierSearch.trim().toLowerCase();
+    if (!q) return suppliers;
+    return suppliers.filter((s) =>
+      [s.name, s.taxPin, s.contactPerson, s.phone]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [poSupplierSearch, suppliers]);
+
+  const filteredSuppliersForDp = useMemo(() => {
+    const q = dpSupplierSearch.trim().toLowerCase();
+    const namedSuppliers = suppliers.filter((s) => s.name !== 'Walk-in / Direct Purchase');
+    if (!q) return namedSuppliers;
+    return namedSuppliers.filter((s) =>
+      [s.name, s.taxPin, s.contactPerson, s.phone]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [dpSupplierSearch, suppliers]);
+
+  const rankProductsForPicker = useCallback(
+    (search: string, lowStockOnly: boolean, targetBranchId: string) => {
+      const branchId = targetBranchId || activeBranchId || branches[0]?.id || '';
+      const q = search.trim().toLowerCase();
+      const tokens = q.split(/\s+/).filter(Boolean);
+
+      if (tokens.length === 0 && !lowStockOnly) {
+        return [];
+      }
+
+      const scored: Array<{ product: Product; score: number; stock: number }> = [];
+      for (const p of products) {
+        if (p.isArchived) continue;
+        const stock = getBranchStock(p, branchId);
+        const thresh = Number(p.reorderThreshold || 0);
+        if (lowStockOnly && stock > thresh) continue;
+
+        if (tokens.length === 0) {
+          scored.push({ product: p, score: stock <= 0 ? 20 : 10, stock });
+          continue;
+        }
+
+        const sku = p.sku.toLowerCase();
+        const name = p.name.toLowerCase();
+        const barcode = (p.barcode || '').toLowerCase();
+        const cat = (p.category?.name || '').toLowerCase();
+        const unitCodes = p.units.map((u) => (u.barcode || '').toLowerCase()).join(' ');
+        const haystack = `${sku} ${name} ${barcode} ${cat} ${unitCodes}`;
+
+        if (!tokens.every((t) => haystack.includes(t))) continue;
+
+        let score = 20;
+        if (sku === q || barcode === q) score = 100;
+        else if (sku.startsWith(q) || name.startsWith(q)) score = 80;
+        else if (name.includes(q) || sku.includes(q)) score = 60;
+
+        scored.push({ product: p, score, stock });
+      }
+
+      scored.sort((a, b) => b.score - a.score || a.product.name.localeCompare(b.product.name));
+      return scored.slice(0, 24);
+    },
+    [activeBranchId, branches, getBranchStock, products]
+  );
+
+  const rankedPoProducts = useMemo(
+    () => rankProductsForPicker(poProductSearch, poLowStockOnly, poBranchId),
+    [poBranchId, poLowStockOnly, poProductSearch, rankProductsForPicker]
+  );
+
+  const rankedDpProducts = useMemo(
+    () => rankProductsForPicker(dpProductSearch, dpLowStockOnly, dpBranchId),
+    [dpBranchId, dpLowStockOnly, dpProductSearch, rankProductsForPicker]
+  );
+
+  const filteredOrders = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    if (!q) return orders;
+    return orders.filter((po) => {
+      const base = [
+        po.poNumber,
+        po.supplier?.name,
+        po.invoiceNumber,
+        po.branch?.name,
+        po.branch?.code,
+        po.status,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (base.includes(q)) return true;
+      return po.items.some((i) => i.product?.name?.toLowerCase().includes(q));
+    });
+  }, [listSearch, orders]);
+
+  const filteredSuppliers = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    if (!q) return suppliers;
+    return suppliers.filter((s) =>
+      [s.name, s.taxPin, s.contactPerson, s.phone, s.email, s.address]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [listSearch, suppliers]);
+
+  const poDraftTotal = useMemo(
+    () =>
+      poItems.reduce(
+        (sum, line) => sum + (Number(line.orderedQty) || 0) * (Number(line.unitCost) || 0),
+        0
+      ),
+    [poItems]
+  );
+
+  const dpDraftTotal = useMemo(
+    () =>
+      dpItems.reduce(
+        (sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.unitCost) || 0),
+        0
+      ),
+    [dpItems]
+  );
+
+  const addProductToPo = (p: Product) => {
+    setPoItems((prev) => {
+      const existingIdx = prev.findIndex((row) => row.productId === p.id);
+      if (existingIdx >= 0) {
+        return prev.map((row, i) => {
+          if (i !== existingIdx) return row;
+          const nextQty = (Number(row.orderedQty) || 0) + 1;
+          return { ...row, orderedQty: String(Number(nextQty.toFixed(2))) };
+        });
+      }
+      return [
+        ...prev,
+        {
+          productId: p.id,
+          unitId: p.baseUnitId,
+          orderedQty: '1',
+          unitCost: Number(p.purchaseCost || 0).toFixed(2),
+        },
+      ];
+    });
+  };
+
+  const addAllLowStockToPo = () => {
+    const branchId = poBranchId || activeBranchId || branches[0]?.id || '';
+    const lowItems = products.filter(
+      (p) => !p.isArchived && getBranchStock(p, branchId) <= Number(p.reorderThreshold || 0)
+    );
+    if (lowItems.length === 0) {
+      showToast('No low-stock items found for this branch.');
+      return;
+    }
+
+    const existingIds = new Set(poItems.map((row) => row.productId));
+    const additions: PoDraftItem[] = [];
+    for (const p of lowItems) {
+      if (existingIds.has(p.id)) continue;
+      const stock = getBranchStock(p, branchId);
+      const thresh = Number(p.reorderThreshold || 0);
+      const suggested = Math.max(1, Math.ceil(thresh - stock + Math.max(5, thresh)));
+      additions.push({
+        productId: p.id,
+        unitId: p.baseUnitId,
+        orderedQty: String(suggested),
+        unitCost: Number(p.purchaseCost || 0).toFixed(2),
+      });
+    }
+
+    if (additions.length === 0) {
+      showToast('All low-stock items are already in the order.');
+      return;
+    }
+
+    setPoItems((prev) => {
+      const prevIds = new Set(prev.map((row) => row.productId));
+      const uniqueAdditions = additions.filter((item) => !prevIds.has(item.productId));
+      return uniqueAdditions.length > 0 ? [...prev, ...uniqueAdditions] : prev;
+    });
+    showToast(`Added ${additions.length} low-stock item${additions.length === 1 ? '' : 's'} to order.`);
+  };
+
+  const addProductToDirectPurchase = (p: Product) => {
+    const defaultUnit =
+      p.units.find((u) => u.isDefaultPurchaseUnit) ||
+      p.units.find((u) => u.unitId === p.baseUnitId) ||
+      p.units[0];
+    const unitId = defaultUnit?.unitId || p.baseUnitId;
+    const factor = Number(defaultUnit?.baseFactor || 1);
+    const defaultCost = (Number(p.purchaseCost || 0) * factor).toFixed(2);
+
+    setDpItems((prev) => {
+      const existingIdx = prev.findIndex((row) => row.productId === p.id);
+      if (existingIdx >= 0) {
+        return prev.map((row, i) => {
+          if (i !== existingIdx) return row;
+          const nextQty = (Number(row.quantity) || 0) + 1;
+          return { ...row, quantity: String(Number(nextQty.toFixed(2))) };
+        });
+      }
+      return [
+        ...prev,
+        {
+          productId: p.id,
+          unitId,
+          quantity: '1',
+          unitCost: defaultCost,
+        },
+      ];
+    });
+  };
+
+  const openDirectPurchaseModal = () => {
+    setDpSupplierId('walk-in');
+    setDpSupplierSearch('');
+    setDpBranchId(activeBranchId || branches[0]?.id || '');
+    setDpInvoice('');
+    setDpNotes('');
+    setDpProductSearch('');
+    setDpLowStockOnly(false);
+    setDpItems([]);
+    setDpPaymentStatus('paid');
+    setDpPaidAmount('');
+    setDpPaymentMethod('cash');
+    setDpPaymentRef('');
+    setDpUpdateProductCost(false);
+    setDpModalOpen(true);
+  };
+
+  const handleRecordDirectPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (dpItems.length === 0) {
+      showToast('Search and add at least one product to record this purchase.', 'error');
+      return;
+    }
+    if (dpPaymentStatus === 'partial') {
+      const partialVal = Number(dpPaidAmount);
+      if (!Number.isFinite(partialVal) || partialVal < 0 || partialVal > Number(dpDraftTotal.toFixed(2))) {
+        showToast('Partial payment must be between 0.00 and the purchase total.', 'error');
+        return;
+      }
+    }
+
+    setDpSubmitting(true);
+    try {
+      await apiFetch('/purchases', {
+        method: 'POST',
+        body: JSON.stringify({
+          branchId: dpBranchId,
+          supplierId: dpSupplierId === 'walk-in' ? null : dpSupplierId,
+          invoiceNumber: dpInvoice,
+          notes: dpNotes,
+          paymentStatus: dpPaymentStatus,
+          paidAmount: dpPaymentStatus === 'partial' ? dpPaidAmount : undefined,
+          paymentMethod: dpPaymentMethod,
+          paymentReference: dpPaymentRef,
+          updateProductCost: dpUpdateProductCost,
+          items: dpItems,
+        }),
+      });
+      showToast('Purchase recorded and stock added immediately.');
+      setDpModalOpen(false);
+      await loadData();
+    } catch (err: unknown) {
+      showToast((err as Error)?.message || 'Failed to record purchase.', 'error');
+    } finally {
+      setDpSubmitting(false);
+    }
+  };
+
   const openNewPoModal = () => {
-    const firstProd = products[0];
     setPoSupplierId(suppliers[0]?.id || '');
+    setPoSupplierSearch('');
     setPoBranchId(activeBranchId || branches[0]?.id || '');
     setPoInvoice('');
     setPoNotes('');
-    setPoItems(
-      firstProd
-        ? [
-            {
-              productId: firstProd.id,
-              unitId: firstProd.baseUnitId,
-              orderedQty: '10',
-              unitCost: firstProd.purchaseCost,
-            },
-          ]
-        : []
-    );
+    setPoProductSearch('');
+    setPoLowStockOnly(false);
+    setPoItems([]);
     setPoModalOpen(true);
   };
 
   const handleCreatePo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!poSupplierId) {
+      showToast('Please select a supplier.', 'error');
+      return;
+    }
+    if (poItems.length === 0) {
+      showToast('Search and add at least one product to the purchase order.', 'error');
+      return;
+    }
     try {
       await apiFetch('/purchase-orders', {
         method: 'POST',
@@ -218,6 +526,9 @@ export function PurchasingView() {
         if (poModalOpen && res.data?.id) {
           setPoSupplierId(res.data.id);
         }
+        if (dpModalOpen && res.data?.id) {
+          setDpSupplierId(res.data.id);
+        }
       }
       setSupModalOpen(false);
       setEditingSupplier(null);
@@ -262,7 +573,7 @@ export function PurchasingView() {
               tab === 'orders' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
           >
-            Purchase Orders &amp; GRN ({orders.length})
+            Purchases &amp; Orders ({orders.length})
           </button>
           <button
             type="button"
@@ -275,7 +586,30 @@ export function PurchasingView() {
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={listSearch}
+              onChange={(e) => setListSearch(e.target.value)}
+              placeholder={
+                tab === 'orders'
+                  ? 'Search PO / PUR #, supplier, item...'
+                  : 'Search supplier, PIN, contact...'
+              }
+              className="w-56 sm:w-64 pl-8 pr-7 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+            />
+            {listSearch && (
+              <button
+                type="button"
+                onClick={() => setListSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           {canManagePO && (
             <>
               <button
@@ -291,14 +625,24 @@ export function PurchasingView() {
                 New Supplier
               </button>
               {tab === 'orders' && (
-                <button
-                  type="button"
-                  onClick={openNewPoModal}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                >
-                  <Plus className="w-4 h-4" />
-                  New Purchase Order
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={openNewPoModal}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                    New Purchase Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openDirectPurchaseModal}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                    Add Purchase
+                  </button>
+                </>
               )}
             </>
           )}
@@ -327,12 +671,19 @@ export function PurchasingView() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {orders.map((po) => {
+                  {filteredOrders.map((po) => {
                     const unpaid = Math.max(0, Number(po.receivedAmount) - Number(po.paidAmount));
                     return (
                       <tr key={po.id} className="hover:bg-slate-50">
                         <td className="px-4 py-3">
-                          <div className="font-mono font-semibold text-slate-900">{po.poNumber}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-semibold text-slate-900">{po.poNumber}</span>
+                            {po.poNumber.startsWith('PUR-') && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200 rounded">
+                                Direct
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-slate-500 font-mono">
                             {formatDateTime(po.createdAt, tz)}
                           </div>
@@ -350,7 +701,7 @@ export function PurchasingView() {
                             <div key={item.id}>
                               {item.product?.name}:{' '}
                               <span className="font-mono">
-                                {formatQty(item.receivedQty, 1)} / {formatQty(item.orderedQty, 1)} {item.unit?.code}
+                                {formatQty(item.receivedQty, 2)} / {formatQty(item.orderedQty, 2)} {item.unit?.code}
                               </span>
                             </div>
                           ))}
@@ -433,7 +784,7 @@ export function PurchasingView() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {suppliers.map((s) => (
+                {filteredSuppliers.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
                       <div className="font-medium text-slate-900">{s.name}</div>
@@ -487,10 +838,10 @@ export function PurchasingView() {
         title="Create Purchase Order"
         subtitle={
           hasMultipleBranches
-            ? 'Select supplier, receiving branch, and purchase units (conversions apply on receipt).'
-            : 'Select supplier and purchase units (conversions apply on receipt).'
+            ? 'Search products by name, SKU, or barcode to add lines quickly.'
+            : 'Search products by name, SKU, or barcode to add lines quickly.'
         }
-        maxWidth="max-w-2xl"
+        maxWidth="max-w-4xl"
       >
         <form onSubmit={handleCreatePo} className="space-y-4">
           <div className={hasMultipleBranches ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : ''}>
@@ -508,18 +859,44 @@ export function PurchasingView() {
                   </button>
                 )}
               </div>
+              {suppliers.length > 6 && (
+                <div className="relative mb-1.5">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={poSupplierSearch}
+                    onChange={(e) => {
+                      const q = e.target.value;
+                      setPoSupplierSearch(q);
+                      const lower = q.trim().toLowerCase();
+                      const firstMatch = suppliers.find((s) =>
+                        [s.name, s.taxPin, s.contactPerson, s.phone]
+                          .filter(Boolean)
+                          .some((v) => String(v).toLowerCase().includes(lower))
+                      );
+                      if (firstMatch) setPoSupplierId(firstMatch.id);
+                    }}
+                    placeholder="Filter suppliers..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              )}
               <select
                 required
                 value={poSupplierId}
                 onChange={(e) => setPoSupplierId(e.target.value)}
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
               >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                    {s.taxPin ? ` (${s.taxPin})` : ''}
-                  </option>
-                ))}
+                {filteredSuppliersForPo.length === 0 ? (
+                  <option value="">No matching suppliers</option>
+                ) : (
+                  filteredSuppliersForPo.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.taxPin ? ` (${s.taxPin})` : ''}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
             {hasMultipleBranches && (
@@ -529,7 +906,7 @@ export function PurchasingView() {
                   required
                   value={poBranchId}
                   onChange={(e) => setPoBranchId(e.target.value)}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
                 >
                   {branches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -541,129 +918,257 @@ export function PurchasingView() {
             )}
           </div>
 
+          {/* Fast Product Search Picker */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-800">Order Items</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const p = products[0];
-                  if (!p) return;
-                  setPoItems((prev) => [
-                    ...prev,
-                    { productId: p.id, unitId: p.baseUnitId, orderedQty: '1', unitCost: p.purchaseCost },
-                  ]);
-                }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Line
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-800">
+                Search &amp; Add Products
+              </label>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPoLowStockOnly((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                    poLowStockOnly
+                      ? 'bg-amber-50 border-amber-300 text-amber-800'
+                      : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <AlertTriangle className="w-3 h-3" />
+                  {poLowStockOnly ? 'Hide Low Stock' : 'Show Low Stock'}
+                </button>
+                {poLowStockOnly && (
+                  <button
+                    type="button"
+                    onClick={addAllLowStockToPo}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add All Low Stock
+                  </button>
+                )}
+              </div>
             </div>
 
-            {poItems.map((line, idx) => {
-              const prod = products.find((p) => p.id === line.productId);
-              return (
-                <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                  <div className="col-span-5">
-                    <select
-                      value={line.productId}
-                      onChange={(e) => {
-                        const nextP = products.find((p) => p.id === e.target.value);
-                        setPoItems((prev) =>
-                          prev.map((row, i) =>
-                            i === idx
-                              ? {
-                                  ...row,
-                                  productId: e.target.value,
-                                  unitId: nextP?.baseUnitId || row.unitId,
-                                  unitCost: nextP?.purchaseCost || row.unitCost,
-                                }
-                              : row
-                          )
-                        );
-                      }}
-                      className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
-                    >
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.sku} — {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-3">
-                    <select
-                      value={line.unitId}
-                      onChange={(e) => {
-                        const selectedU = prod?.units.find((u) => u.unitId === e.target.value);
-                        const factor = Number(selectedU?.baseFactor || 1);
-                        const suggestedCost = (Number(prod?.purchaseCost || 0) * factor).toFixed(2);
-                        setPoItems((prev) =>
-                          prev.map((row, i) =>
-                            i === idx
-                              ? { ...row, unitId: e.target.value, unitCost: suggestedCost }
-                              : row
-                          )
-                        );
-                      }}
-                      className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
-                    >
-                      {prod?.units.map((u) => (
-                        <option key={u.unitId} value={u.unitId}>
-                          {u.unit?.code} (×{formatQty(u.baseFactor, 1)})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="col-span-2">
-                    <input
-                      type="number"
-                      step="0.001"
-                      min="0.001"
-                      placeholder="Qty"
-                      value={line.orderedQty}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, orderedQty: e.target.value } : row
-                          )
-                        )
-                      }
-                      className="w-full bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div className="col-span-1">
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      placeholder="Cost"
-                      value={line.unitCost}
-                      onChange={(e) =>
-                        setPoItems((prev) =>
-                          prev.map((row, i) =>
-                            i === idx ? { ...row, unitCost: e.target.value } : row
-                          )
-                        )
-                      }
-                      className="w-full bg-white border border-slate-300 rounded px-1.5 py-1.5 text-xs font-mono"
-                    />
-                  </div>
-                  <div className="col-span-1 text-right">
-                    {poItems.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setPoItems((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-slate-400 hover:text-red-600 p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                autoFocus
+                value={poProductSearch}
+                onChange={(e) => setPoProductSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const top = rankedPoProducts[0]?.product;
+                    if (top) {
+                      addProductToPo(top);
+                      setPoProductSearch('');
+                    }
+                  }
+                }}
+                placeholder="Type product name, SKU, barcode, or category (press Enter to add top match)..."
+                className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              {poProductSearch && (
+                <button
+                  type="button"
+                  onClick={() => setPoProductSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(poProductSearch.trim() !== '' || poLowStockOnly) &&
+              (rankedPoProducts.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg">
+                  {poLowStockOnly && poProductSearch.trim() === ''
+                    ? 'No low-stock products found for this branch.'
+                    : 'No matching products found.'}
                 </div>
-              );
-            })}
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-44 overflow-y-auto p-1">
+                  {rankedPoProducts.map(({ product: p, stock }) => {
+                    const thresh = Number(p.reorderThreshold || 0);
+                    const inOrder = poItems.find((row) => row.productId === p.id);
+                    const isOut = stock <= 0;
+                    const isLow = stock > 0 && stock <= thresh;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => addProductToPo(p)}
+                        className={`text-left rounded-lg p-2 border transition-colors ${
+                          inOrder
+                            ? 'bg-teal-50/70 border-teal-400 hover:bg-teal-100/70'
+                            : 'bg-white hover:bg-teal-50 border-slate-200 hover:border-teal-300'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="font-medium text-xs text-slate-900 truncate" title={p.name}>
+                            {p.name}
+                          </div>
+                          {inOrder && (
+                            <span className="shrink-0 text-[10px] font-mono font-bold text-teal-800 bg-teal-100 px-1.5 rounded">
+                              {formatQty(inOrder.orderedQty, 2)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-1 mt-1 text-[11px] font-mono text-slate-500">
+                          <span className="truncate">{p.sku}</span>
+                          <span className="font-semibold text-slate-800">
+                            {formatMoney(p.purchaseCost, currency)}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[10px] mt-0.5 font-mono ${
+                            isOut
+                              ? 'text-red-700 font-semibold'
+                              : isLow
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          Stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
+                          {isOut ? ' · Out' : isLow ? ' · Low' : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+          </div>
+
+          {/* Order Items Table */}
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            {poItems.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                Type in the search box above to find and add products to this purchase order.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Product</th>
+                      <th className="px-2 py-2 font-medium">Purchase Unit</th>
+                      <th className="px-2 py-2 font-medium text-right">Order Qty</th>
+                      <th className="px-2 py-2 font-medium text-right">Unit Cost ({currency})</th>
+                      <th className="px-2 py-2 font-medium text-right">Line Total</th>
+                      <th className="px-2 py-2 font-medium text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {poItems.map((line, idx) => {
+                      const prod = products.find((p) => p.id === line.productId);
+                      const branchId = poBranchId || activeBranchId || branches[0]?.id || '';
+                      const stock = prod ? getBranchStock(prod, branchId) : 0;
+                      const lineTotal =
+                        (Number(line.orderedQty) || 0) * (Number(line.unitCost) || 0);
+                      return (
+                        <tr key={line.productId + '-' + idx} className="hover:bg-slate-50">
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-slate-900">{prod?.name}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {prod?.sku} · In stock: {formatQty(stock, 2)} {prod?.baseUnit?.code}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2">
+                            <select
+                              value={line.unitId}
+                              onChange={(e) => {
+                                const selectedU = prod?.units.find(
+                                  (u) => u.unitId === e.target.value
+                                );
+                                const factor = Number(selectedU?.baseFactor || 1);
+                                const suggestedCost = (
+                                  Number(prod?.purchaseCost || 0) * factor
+                                ).toFixed(2);
+                                setPoItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? { ...row, unitId: e.target.value, unitCost: suggestedCost }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-full min-w-[130px] bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
+                            >
+                              {prod?.units.map((u) => (
+                                <option key={u.unitId} value={u.unitId}>
+                                  {u.unit?.code} (×{formatQty(u.baseFactor, 2)})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required
+                              value={line.orderedQty}
+                              onChange={(e) =>
+                                setPoItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, orderedQty: e.target.value } : row
+                                  )
+                                )
+                              }
+                              className="w-24 ml-auto bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono text-right"
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              required
+                              value={line.unitCost}
+                              onChange={(e) =>
+                                setPoItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, unitCost: e.target.value } : row
+                                  )
+                                )
+                              }
+                              className="w-28 ml-auto bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono text-right"
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                            {formatMoney(lineTotal, currency)}
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPoItems((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-slate-400 hover:text-red-600 p-1"
+                              title="Remove line"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {poItems.length > 0 && (
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+                <span className="text-slate-600">
+                  {poItems.length} product line{poItems.length === 1 ? '' : 's'}
+                </span>
+                <span className="font-mono font-bold text-slate-900">
+                  Estimated Total: {formatMoney(poDraftTotal, currency)}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -693,7 +1198,8 @@ export function PurchasingView() {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              disabled={poItems.length === 0}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
             >
               Issue Purchase Order
             </button>
@@ -735,7 +1241,7 @@ export function PurchasingView() {
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.001"
+                            step="0.01"
                             min="0"
                             max={rem}
                             value={state.acceptedQty}
@@ -751,7 +1257,7 @@ export function PurchasingView() {
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.001"
+                            step="0.01"
                             min="0"
                             value={state.rejectedQty}
                             onChange={(e) =>
@@ -981,7 +1487,7 @@ export function PurchasingView() {
               />
             </div>
           </div>
-          <div className="flex justify-end gap-3 pt-2">
+            <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => setPayTargetPo(null)}
@@ -994,6 +1500,483 @@ export function PurchasingView() {
               className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
             >
               Record Payment
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add Direct Purchase Modal */}
+      <Modal
+        open={dpModalOpen}
+        onClose={() => setDpModalOpen(false)}
+        title="Add Direct Purchase"
+        subtitle="Record products bought without a prior purchase order and add them straight to stock."
+        maxWidth="max-w-4xl"
+      >
+        <form onSubmit={handleRecordDirectPurchase} className="space-y-4">
+          <div className={hasMultipleBranches ? 'grid grid-cols-1 sm:grid-cols-2 gap-4' : ''}>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-700">
+                  Supplier / Vendor
+                </label>
+                {canManagePO && (
+                  <button
+                    type="button"
+                    onClick={() => openSupplierModal()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:text-teal-800"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add New Supplier
+                  </button>
+                )}
+              </div>
+              {suppliers.length > 6 && (
+                <div className="relative mb-1.5">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={dpSupplierSearch}
+                    onChange={(e) => {
+                      const q = e.target.value;
+                      setDpSupplierSearch(q);
+                      const lower = q.trim().toLowerCase();
+                      if (!lower) return;
+                      const firstMatch = suppliers.find((s) =>
+                        [s.name, s.taxPin, s.contactPerson, s.phone]
+                          .filter(Boolean)
+                          .some((v) => String(v).toLowerCase().includes(lower))
+                      );
+                      if (firstMatch) setDpSupplierId(firstMatch.id);
+                    }}
+                    placeholder="Filter suppliers..."
+                    className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              )}
+              <select
+                value={dpSupplierId}
+                onChange={(e) => setDpSupplierId(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              >
+                <option value="walk-in">Walk-in / Cash Supplier (No account)</option>
+                {filteredSuppliersForDp.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                    {s.taxPin ? ` (${s.taxPin})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {hasMultipleBranches && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Receiving Branch
+                </label>
+                <select
+                  required
+                  value={dpBranchId}
+                  onChange={(e) => setDpBranchId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* Search & Add Purchased Products */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-800">
+                Search &amp; Add Purchased Products
+              </label>
+              <button
+                type="button"
+                onClick={() => setDpLowStockOnly((prev) => !prev)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                  dpLowStockOnly
+                    ? 'bg-amber-50 border-amber-300 text-amber-800'
+                    : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3" />
+                {dpLowStockOnly ? 'Hide Low Stock' : 'Show Low Stock'}
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                autoFocus
+                value={dpProductSearch}
+                onChange={(e) => setDpProductSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const top = rankedDpProducts[0]?.product;
+                    if (top) {
+                      addProductToDirectPurchase(top);
+                      setDpProductSearch('');
+                    }
+                  }
+                }}
+                placeholder="Type product name, SKU, barcode, or category (press Enter to add top match)..."
+                className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+              />
+              {dpProductSearch && (
+                <button
+                  type="button"
+                  onClick={() => setDpProductSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(dpProductSearch.trim() !== '' || dpLowStockOnly) &&
+              (rankedDpProducts.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg">
+                  {dpLowStockOnly && dpProductSearch.trim() === ''
+                    ? 'No low-stock products found for this branch.'
+                    : 'No matching products found.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-44 overflow-y-auto p-1">
+                  {rankedDpProducts.map(({ product: p, stock }) => {
+                    const thresh = Number(p.reorderThreshold || 0);
+                    const inPurchase = dpItems.find((row) => row.productId === p.id);
+                    const isOut = stock <= 0;
+                    const isLow = stock > 0 && stock <= thresh;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => addProductToDirectPurchase(p)}
+                        className={`text-left rounded-lg p-2 border transition-colors ${
+                          inPurchase
+                            ? 'bg-teal-50/70 border-teal-400 hover:bg-teal-100/70'
+                            : 'bg-white hover:bg-teal-50 border-slate-200 hover:border-teal-300'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1">
+                          <div className="font-medium text-xs text-slate-900 truncate" title={p.name}>
+                            {p.name}
+                          </div>
+                          {inPurchase && (
+                            <span className="shrink-0 text-[10px] font-mono font-bold text-teal-800 bg-teal-100 px-1.5 rounded">
+                              {formatQty(inPurchase.quantity, 2)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-1 mt-1 text-[11px] font-mono text-slate-500">
+                          <span className="truncate">{p.sku}</span>
+                          <span className="font-semibold text-slate-800">
+                            {formatMoney(p.purchaseCost, currency)}
+                          </span>
+                        </div>
+                        <div
+                          className={`text-[10px] mt-0.5 font-mono ${
+                            isOut
+                              ? 'text-red-700 font-semibold'
+                              : isLow
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          Stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
+                          {isOut ? ' · Out' : isLow ? ' · Low' : ''}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+          </div>
+
+          {/* Purchased Items Table */}
+          <div className="border border-slate-200 rounded-lg overflow-hidden">
+            {dpItems.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                Search above to add the products you purchased. Stock increases immediately on save.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Product</th>
+                      <th className="px-2 py-2 font-medium">Purchase Unit</th>
+                      <th className="px-2 py-2 font-medium text-right">Qty Bought</th>
+                      <th className="px-2 py-2 font-medium text-right">Unit Cost ({currency})</th>
+                      <th className="px-2 py-2 font-medium text-right">Line Total</th>
+                      <th className="px-2 py-2 font-medium text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {dpItems.map((line, idx) => {
+                      const prod = products.find((p) => p.id === line.productId);
+                      const branchId = dpBranchId || activeBranchId || branches[0]?.id || '';
+                      const stock = prod ? getBranchStock(prod, branchId) : 0;
+                      const selectedUnit = prod?.units.find((u) => u.unitId === line.unitId);
+                      const factor = Number(selectedUnit?.baseFactor || 1);
+                      const qtyNum = Number(line.quantity) || 0;
+                      const baseAdded = qtyNum * factor;
+                      const lineTotal = qtyNum * (Number(line.unitCost) || 0);
+                      return (
+                        <tr key={line.productId + '-' + idx} className="hover:bg-slate-50">
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-slate-900">{prod?.name}</div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {prod?.sku} · {formatQty(stock, 2)} →{' '}
+                              <span className="text-emerald-700 font-semibold">
+                                {formatQty(stock + baseAdded, 2)} {prod?.baseUnit?.code}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-2 py-2">
+                            <select
+                              value={line.unitId}
+                              onChange={(e) => {
+                                const selectedU = prod?.units.find(
+                                  (u) => u.unitId === e.target.value
+                                );
+                                const nextFactor = Number(selectedU?.baseFactor || 1);
+                                const suggestedCost = (
+                                  Number(prod?.purchaseCost || 0) * nextFactor
+                                ).toFixed(2);
+                                setDpItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? { ...row, unitId: e.target.value, unitCost: suggestedCost }
+                                      : row
+                                  )
+                                );
+                              }}
+                              className="w-full min-w-[130px] bg-white border border-slate-300 rounded px-2 py-1.5 text-xs"
+                            >
+                              {prod?.units.map((u) => (
+                                <option key={u.unitId} value={u.unitId}>
+                                  {u.unit?.code} (×{formatQty(u.baseFactor, 2)})
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              required
+                              value={line.quantity}
+                              onChange={(e) =>
+                                setDpItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, quantity: e.target.value } : row
+                                  )
+                                )
+                              }
+                              className="w-24 ml-auto bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono text-right"
+                            />
+                            {factor !== 1 && (
+                              <div className="text-[10px] font-mono text-teal-700 mt-0.5">
+                                +{formatQty(baseAdded, 2)} {prod?.baseUnit?.code}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              required
+                              value={line.unitCost}
+                              onChange={(e) =>
+                                setDpItems((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx ? { ...row, unitCost: e.target.value } : row
+                                  )
+                                )
+                              }
+                              className="w-28 ml-auto bg-white border border-slate-300 rounded px-2 py-1.5 text-xs font-mono text-right"
+                            />
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono font-semibold text-slate-900 whitespace-nowrap">
+                            {formatMoney(lineTotal, currency)}
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDpItems((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="text-slate-400 hover:text-red-600 p-1"
+                              title="Remove line"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {dpItems.length > 0 && (
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs">
+                <span className="text-slate-600">
+                  {dpItems.length} product line{dpItems.length === 1 ? '' : 's'}
+                </span>
+                <span className="font-mono font-bold text-slate-900">
+                  Purchase Total: {formatMoney(dpDraftTotal, currency)}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Payment & Details */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800">Payment Status</span>
+              <div className="inline-flex items-center gap-1 p-0.5 bg-white border border-slate-300 rounded-lg">
+                {(
+                  [
+                    { key: 'paid', label: 'Paid in Full' },
+                    { key: 'partial', label: 'Partial Payment' },
+                    { key: 'credit', label: 'On Credit (Pay Later)' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => {
+                      setDpPaymentStatus(opt.key);
+                      if (opt.key === 'partial' && !dpPaidAmount && dpDraftTotal > 0) {
+                        setDpPaidAmount(dpDraftTotal.toFixed(2));
+                      }
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      dpPaymentStatus === opt.key
+                        ? 'bg-teal-700 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {dpPaymentStatus !== 'credit' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {dpPaymentStatus === 'partial' && (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                      Amount Paid Now ({currency})
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      max={dpDraftTotal > 0 ? dpDraftTotal.toFixed(2) : undefined}
+                      required
+                      value={dpPaidAmount}
+                      onChange={(e) => setDpPaidAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Payment Method
+                  </label>
+                  <select
+                    value={dpPaymentMethod}
+                    onChange={(e) =>
+                      setDpPaymentMethod(
+                        e.target.value as 'cash' | 'mpesa' | 'bank_transfer' | 'cheque'
+                      )
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="mpesa">M-Pesa Paybill / Till</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="cheque">Cheque</option>
+                  </select>
+                </div>
+                <div className={dpPaymentStatus === 'paid' ? 'sm:col-span-2' : ''}>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Payment Reference # (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={dpPaymentRef}
+                    onChange={(e) => setDpPaymentRef(e.target.value)}
+                    placeholder="M-Pesa code, RTGS, or receipt ref"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            )}
+
+            {dpPaymentStatus === 'partial' && dpDraftTotal > 0 && (
+              <div className="text-[11px] font-mono text-amber-800">
+                Remaining Balance Due:{' '}
+                {formatMoney(Math.max(0, dpDraftTotal - (Number(dpPaidAmount) || 0)), currency)}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <input
+              type="text"
+              value={dpInvoice}
+              onChange={(e) => setDpInvoice(e.target.value)}
+              placeholder="Receipt / Supplier Invoice # (optional)"
+              className="border border-slate-300 rounded-lg px-3 py-2 text-xs"
+            />
+            <input
+              type="text"
+              value={dpNotes}
+              onChange={(e) => setDpNotes(e.target.value)}
+              placeholder="Purchase notes (optional)"
+              className="border border-slate-300 rounded-lg px-3 py-2 text-xs"
+            />
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={dpUpdateProductCost}
+              onChange={(e) => setDpUpdateProductCost(e.target.checked)}
+              className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+            />
+            Update product catalogue buying cost from these unit prices
+          </label>
+
+          <div className="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setDpModalOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={dpItems.length === 0 || dpSubmitting}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+            >
+              {dpSubmitting ? 'Saving...' : 'Record Purchase & Add Stock'}
             </button>
           </div>
         </form>

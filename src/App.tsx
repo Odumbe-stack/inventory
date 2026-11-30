@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/ui/Toast';
+import { WorkspacePanelProvider } from './components/ui/Modal';
 import { AppShell, NavSectionKey } from './components/layout/AppShell';
 import { SignInScreen } from './features/SignInScreen';
 import { DashboardView } from './features/DashboardView';
@@ -112,7 +113,9 @@ export default function App() {
   return (
     <AuthProvider>
       <ToastProvider>
-        <HimsWorkspace />
+        <WorkspacePanelProvider>
+          <HimsWorkspace />
+        </WorkspacePanelProvider>
       </ToastProvider>
     </AuthProvider>
   );

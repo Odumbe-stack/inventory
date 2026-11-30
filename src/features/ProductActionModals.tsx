@@ -344,7 +344,7 @@ export function ProductViewModal({
   const hasMultipleBranches = branches.length > 1;
   const cost = Number(product.purchaseCost || 0);
   const price = Number(product.sellingPrice || 0);
-  const marginPct = price > 0 ? (((price - cost) / price) * 100).toFixed(1) : '0.0';
+  const marginPct = price > 0 ? (((price - cost) / price) * 100).toFixed(2) : '0.00';
   const totalStock = product.balances.reduce((acc, b) => acc + Number(b.quantity || 0), 0);
   const totalDamaged = product.balances.reduce((acc, b) => acc + Number(b.damagedQuantity || 0), 0);
   const totalTransit = product.balances.reduce((acc, b) => acc + Number(b.inTransitQuantity || 0), 0);
@@ -634,47 +634,116 @@ export function ProductOpeningStockModal({
   onClose,
   onSaved,
 }: ProductOpeningStockModalProps) {
-  const { branches, apiFetch } = useAuth();
+  const { activeTenant, branches, apiFetch } = useAuth();
   const { showToast } = useToast();
+  const [entryMode, setEntryMode] = useState<'adjust' | 'set'>('adjust');
   const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open || !product) return;
+    setEntryMode('adjust');
+    setReason('');
     const initial: Record<string, string> = {};
     for (const br of branches) {
-      const bal = product.balances.find((b) => b.branchId === br.id);
-      initial[br.id] = String(Number(bal?.quantity || 0));
+      initial[br.id] = '';
     }
     setQuantities(initial);
   }, [branches, open, product]);
+
+  const handleModeChange = (nextMode: 'adjust' | 'set') => {
+    setEntryMode(nextMode);
+    if (!product) return;
+    const next: Record<string, string> = {};
+    for (const br of branches) {
+      if (nextMode === 'set') {
+        const bal = product.balances.find((b) => b.branchId === br.id);
+        next[br.id] = String(Number(bal?.quantity || 0));
+      } else {
+        next[br.id] = '';
+      }
+    }
+    setQuantities(next);
+  };
 
   if (!product) return null;
 
   const unitCode = product.baseUnit?.code || 'PCS';
   const hasMultipleBranches = branches.length > 1;
+  const allowNegative = Boolean(activeTenant?.allowNegativeStock);
   const primaryBranch = branches[0];
   const primaryBal = primaryBranch
     ? product.balances.find((b) => b.branchId === primaryBranch.id)
     : undefined;
+  const primaryCurrent = Number(primaryBal?.quantity || 0);
+  const primaryRaw = primaryBranch ? quantities[primaryBranch.id] ?? '' : '';
+  const primaryInputNum = primaryRaw.trim() === '' ? 0 : Number(primaryRaw);
+  const primaryValid = Number.isFinite(primaryInputNum);
+  const primaryNewQty =
+    entryMode === 'adjust'
+      ? primaryCurrent + (primaryValid ? primaryInputNum : 0)
+      : primaryValid
+        ? primaryInputNum
+        : primaryCurrent;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const entries: Array<{ branchId: string; quantity: string }> = [];
+    for (const br of branches) {
+      const raw = (quantities[br.id] ?? '').trim();
+      if (entryMode === 'adjust') {
+        if (!raw) continue;
+        const delta = Number(raw);
+        if (!Number.isFinite(delta)) {
+          showToast(`Enter a valid adjustment number for ${br.name}.`, 'error');
+          return;
+        }
+        if (delta === 0) continue;
+        const currentQty = Number(product.balances.find((b) => b.branchId === br.id)?.quantity || 0);
+        if (!allowNegative && currentQty + delta < 0) {
+          showToast(
+            `${br.name}: deducting ${Math.abs(delta)} exceeds current stock (${formatQty(currentQty, 2)} ${unitCode}).`,
+            'error'
+          );
+          return;
+        }
+        entries.push({ branchId: br.id, quantity: raw });
+      } else {
+        const target = Number(raw === '' ? '0' : raw);
+        if (!Number.isFinite(target) || (!allowNegative && target < 0)) {
+          showToast(`Enter a valid non-negative stock quantity for ${br.name}.`, 'error');
+          return;
+        }
+        entries.push({ branchId: br.id, quantity: String(target) });
+      }
+    }
+
+    if (entries.length === 0) {
+      showToast('Enter a quantity to add or deduct before saving.', 'error');
+      return;
+    }
+
     setSaving(true);
     try {
-      const entries = branches.map((br) => ({
-        branchId: br.id,
-        quantity: quantities[br.id] ?? '0',
-      }));
       await apiFetch(`/products/${product.id}/opening-stock`, {
         method: 'POST',
-        body: JSON.stringify({ entries }),
+        body: JSON.stringify({
+          mode: entryMode,
+          reason: reason.trim() || undefined,
+          entries,
+        }),
       });
-      showToast('Opening stock updated and recorded in stock history.');
+      showToast(
+        entryMode === 'adjust'
+          ? 'Stock adjusted and recorded in stock history.'
+          : 'Exact stock count saved and recorded in stock history.'
+      );
       await onSaved();
       onClose();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to update opening stock.', 'error');
+      showToast((err as Error)?.message || 'Failed to update stock.', 'error');
     } finally {
       setSaving(false);
     }
@@ -684,11 +753,42 @@ export function ProductOpeningStockModal({
     <Modal
       open={open}
       onClose={onClose}
-      title={`Add or edit opening stock — ${product.name}`}
+      title={`Adjust / Add Stock — ${product.name}`}
       subtitle={`SKU: ${product.sku} · Base Unit: ${product.baseUnit?.name || unitCode}`}
       maxWidth={hasMultipleBranches ? 'max-w-2xl' : 'max-w-lg'}
     >
       <form onSubmit={handleSave} className="space-y-4">
+        <div className="flex items-center justify-between gap-3 p-1 bg-slate-100 border border-slate-200 rounded-lg">
+          <button
+            type="button"
+            onClick={() => handleModeChange('adjust')}
+            className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              entryMode === 'adjust'
+                ? 'bg-white text-teal-800 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Add / Deduct (+/-)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeChange('set')}
+            className={`flex-1 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
+              entryMode === 'set'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Set Exact Count
+          </button>
+        </div>
+
+        <p className="text-[11px] text-slate-600 bg-teal-50/70 border border-teal-200/80 rounded-lg px-3 py-2">
+          {entryMode === 'adjust'
+            ? 'Current stock is kept intact. Enter only the quantity to add (e.g., 17) or deduct (e.g., -5).'
+            : 'Overwrites current stock with the exact physical quantity counted.'}
+        </p>
+
         {hasMultipleBranches ? (
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <table className="w-full text-left text-xs">
@@ -697,34 +797,61 @@ export function ProductOpeningStockModal({
                   <th className="px-4 py-2.5 font-semibold">Business Location</th>
                   <th className="px-4 py-2.5 font-semibold text-right">Current Stock</th>
                   <th className="px-4 py-2.5 font-semibold text-right">
-                    Opening / Exact Quantity ({unitCode})
+                    {entryMode === 'adjust'
+                      ? `Add / Deduct (${unitCode})`
+                      : `Exact Count (${unitCode})`}
                   </th>
+                  <th className="px-4 py-2.5 font-semibold text-right">New Stock</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {branches.map((br) => {
                   const bal = product.balances.find((b) => b.branchId === br.id);
+                  const currentQty = Number(bal?.quantity || 0);
+                  const raw = quantities[br.id] ?? '';
+                  const parsed = raw.trim() === '' ? 0 : Number(raw);
+                  const isValid = Number.isFinite(parsed);
+                  const newQty =
+                    entryMode === 'adjust'
+                      ? currentQty + (isValid ? parsed : 0)
+                      : isValid
+                        ? parsed
+                        : currentQty;
+                  const delta = newQty - currentQty;
                   return (
                     <tr key={br.id}>
                       <td className="px-4 py-3 text-slate-800">
                         <div className="font-medium text-slate-900">{br.name}</div>
                         <div className="font-mono text-[11px] text-slate-500">{br.code}</div>
                       </td>
-                      <td className="px-4 py-3 text-right font-mono text-slate-600">
-                        {formatQty(bal?.quantity || 0, 2)} {unitCode}
+                      <td className="px-4 py-3 text-right font-mono text-slate-700">
+                        {formatQty(currentQty, 2)} {unitCode}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <input
                           type="number"
-                          step="0.001"
-                          min="0"
-                          required
-                          value={quantities[br.id] ?? '0'}
+                          step="0.01"
+                          min={entryMode === 'set' && !allowNegative ? '0' : undefined}
+                          placeholder={entryMode === 'adjust' ? '+17 or -5' : '0'}
+                          value={raw}
                           onChange={(e) =>
                             setQuantities((prev) => ({ ...prev, [br.id]: e.target.value }))
                           }
-                          className="w-32 ml-auto border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono text-right"
+                          className="w-28 ml-auto border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono text-right"
                         />
+                      </td>
+                      <td
+                        className={`px-4 py-3 text-right font-mono font-semibold ${
+                          !allowNegative && newQty < 0
+                            ? 'text-red-700'
+                            : delta > 0
+                              ? 'text-emerald-700'
+                              : delta < 0
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                        }`}
+                      >
+                        {formatQty(newQty, 2)} {unitCode}
                       </td>
                     </tr>
                   );
@@ -738,32 +865,70 @@ export function ProductOpeningStockModal({
               <div className="flex items-center justify-between">
                 <span className="text-slate-600">Current Stock On Hand</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {formatQty(primaryBal?.quantity || 0, 2)} {unitCode}
+                  {formatQty(primaryCurrent, 2)} {unitCode}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
                 <label className="font-medium text-slate-800">
-                  Opening / Exact Quantity ({unitCode})
+                  {entryMode === 'adjust'
+                    ? `Quantity to Add / Deduct (${unitCode})`
+                    : `Exact Physical Count (${unitCode})`}
                 </label>
                 <input
                   type="number"
-                  step="0.001"
-                  min="0"
-                  required
-                  value={quantities[primaryBranch.id] ?? '0'}
+                  step="0.01"
+                  min={entryMode === 'set' && !allowNegative ? '0' : undefined}
+                  placeholder={entryMode === 'adjust' ? '+17 or -5' : '0'}
+                  autoFocus
+                  value={primaryRaw}
                   onChange={(e) =>
                     setQuantities((prev) => ({ ...prev, [primaryBranch.id]: e.target.value }))
                   }
                   className="w-36 bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-mono text-right"
                 />
               </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+                <span className="text-slate-600">New Stock After Save</span>
+                <span
+                  className={`font-mono font-bold ${
+                    !allowNegative && primaryNewQty < 0
+                      ? 'text-red-700'
+                      : primaryNewQty > primaryCurrent
+                        ? 'text-emerald-700'
+                        : primaryNewQty < primaryCurrent
+                          ? 'text-amber-700'
+                          : 'text-slate-800'
+                  }`}
+                >
+                  {formatQty(primaryNewQty, 2)} {unitCode}
+                  {primaryNewQty !== primaryCurrent && (
+                    <span className="ml-1.5 font-normal">
+                      ({primaryNewQty - primaryCurrent > 0 ? '+' : ''}
+                      {formatQty(primaryNewQty - primaryCurrent, 2)})
+                    </span>
+                  )}
+                </span>
+              </div>
             </div>
           )
         )}
 
+        <div>
+          <label className="block text-xs font-medium text-slate-700 mb-1">
+            Reason / Note <span className="text-slate-400 font-normal">(optional)</span>
+          </label>
+          <input
+            type="text"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g., Recount found 17 extra units"
+            className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+          />
+        </div>
+
         <div className="text-[11px] text-slate-500">
-          Any change to stock quantities automatically creates a reconciled entry in Product Stock
-          History.
+          Every adjustment records a delta movement in Product Stock History without losing previous
+          counts.
         </div>
 
         <div className="flex justify-end gap-3 pt-2 border-t border-slate-200">
@@ -779,7 +944,11 @@ export function ProductOpeningStockModal({
             disabled={saving}
             className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
           >
-            {saving ? 'Saving...' : 'Save Opening Stock'}
+            {saving
+              ? 'Saving...'
+              : entryMode === 'adjust'
+                ? 'Apply Stock Adjustment'
+                : 'Save Exact Count'}
           </button>
         </div>
       </form>

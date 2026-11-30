@@ -955,7 +955,7 @@ posAndSalesRouter.patch(
                 tenantId: tenant.id,
                 branchId: sale.branchId,
                 productId: oldItem.productId,
-                quantity: '0.000',
+                quantity: '0.00',
               })
               .returning();
           }
@@ -1054,7 +1054,7 @@ posAndSalesRouter.patch(
                 tenantId: tenant.id,
                 branchId: sale.branchId,
                 productId: prod.id,
-                quantity: '0.000',
+                quantity: '0.00',
               })
               .returning();
           }
@@ -1655,7 +1655,7 @@ posAndSalesRouter.post(
               tenantId,
               branchId: sale.branchId,
               productId: line.saleItem.productId,
-              quantityDelta: '0.000',
+              quantityDelta: '0.00',
               balanceAfter: bal.quantity,
               movementType: 'return_damaged',
               sourceType: 'return',
