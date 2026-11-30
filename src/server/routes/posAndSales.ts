@@ -25,6 +25,7 @@ import {
   enrichShiftsWithCarryover,
   getNextShiftFloatForBranch,
   getNextShiftFloatsByBranch,
+  reconcileNegativeShiftBalances,
 } from '../services/shiftCarryover.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,6 +37,7 @@ export const posAndSalesRouter = Router();
 posAndSalesRouter.get('/shifts', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
+    await reconcileNegativeShiftBalances(tenantId);
     const [rows, tenantBranches] = await Promise.all([
       db
         .select({
@@ -183,54 +185,79 @@ posAndSalesRouter.post(
       const tenantId = req.tenant!.id;
       const shiftId = req.params.id;
       const { amount, reason } = req.body;
+      const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
-      if (amtCents <= 0 || !reason?.trim()) {
+      if (!Number.isFinite(parsedAmount) || amtCents <= 0 || !reason?.trim()) {
         return res.status(400).json({ error: 'Positive amount and reason are required for paid-out.' });
       }
 
-      const [shift] = await db
-        .select()
-        .from(cashierShifts)
-        .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+      const updated = await db.transaction(async (tx) => {
+        const [shift] = await tx
+          .select()
+          .from(cashierShifts)
+          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
 
-      if (!shift || shift.status !== 'open') {
+        if (!shift || shift.status !== 'open') {
+          throw new Error('SHIFT_NOT_OPEN');
+        }
+        if (shift.cashierUserId !== req.dbUser!.id) {
+          throw new Error('SHIFT_NOT_OWNER');
+        }
+
+        const currentExpectedCents = Math.max(
+          0,
+          toCents(shift.openingFloat) +
+            toCents(shift.cashSalesTotal) -
+            toCents(shift.cashRefundsTotal) -
+            toCents(shift.paidOutsTotal)
+        );
+        if (amtCents > currentExpectedCents) {
+          throw new Error(`INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpectedCents)}`);
+        }
+
+        const nextPaidOuts = toCents(shift.paidOutsTotal) + amtCents;
+        const nextExpected = Math.max(0, currentExpectedCents - amtCents);
+
+        const [saved] = await tx
+          .update(cashierShifts)
+          .set({
+            paidOutsTotal: fromCents(nextPaidOuts),
+            expectedCash: fromCents(nextExpected),
+          })
+          .where(eq(cashierShifts.id, shift.id))
+          .returning();
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId: shift.branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SHIFT_PAID_OUT',
+          entityType: 'cashier_shift',
+          entityId: shift.id,
+          summary: { amount: fromCents(amtCents), reason: reason.trim() },
+        });
+
+        return saved;
+      });
+
+      res.json({ data: updated });
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || '';
+      if (msg === 'SHIFT_NOT_OPEN') {
         return res.status(409).json({ error: 'Register not found or already closed.' });
       }
-      if (shift.cashierUserId !== req.dbUser!.id) {
+      if (msg === 'SHIFT_NOT_OWNER') {
         return res.status(403).json({
           error: 'Only the assigned user who opened this register can record a drawer paid-out.',
         });
       }
-
-      const nextPaidOuts = toCents(shift.paidOutsTotal) + amtCents;
-      const nextExpected =
-        toCents(shift.openingFloat) +
-        toCents(shift.cashSalesTotal) -
-        toCents(shift.cashRefundsTotal) -
-        nextPaidOuts;
-
-      const [updated] = await db
-        .update(cashierShifts)
-        .set({
-          paidOutsTotal: fromCents(nextPaidOuts),
-          expectedCash: fromCents(nextExpected),
-        })
-        .where(eq(cashierShifts.id, shift.id))
-        .returning();
-
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId: shift.branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'SHIFT_PAID_OUT',
-        entityType: 'cashier_shift',
-        entityId: shift.id,
-        summary: { amount: fromCents(amtCents), reason: reason.trim() },
-      });
-
-      res.json({ data: updated });
-    } catch (err) {
+      if (msg.startsWith('INSUFFICIENT_DRAWER_CASH:')) {
+        const avail = msg.split(':')[1] || '0.00';
+        return res.status(422).json({
+          error: `Insufficient cash in the drawer (available: ${avail}). A cash drawer balance cannot be negative.`,
+        });
+      }
       console.error('Error recording paid out:', err);
       res.status(500).json({ error: 'Failed to record drawer paid-out.' });
     }
@@ -296,11 +323,13 @@ posAndSalesRouter.post(
         });
       }
 
-      const expectedCents =
+      const expectedCents = Math.max(
+        0,
         toCents(shift.openingFloat) +
-        toCents(shift.cashSalesTotal) -
-        toCents(shift.cashRefundsTotal) -
-        toCents(shift.paidOutsTotal);
+          toCents(shift.cashSalesTotal) -
+          toCents(shift.cashRefundsTotal) -
+          toCents(shift.paidOutsTotal)
+      );
       const varianceCents = countedCents - expectedCents;
       const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
       const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
@@ -545,11 +574,13 @@ async function reconcileCreditReturnsForTenant(tenantId: string): Promise<void> 
                 0,
                 toCents(targetShift.cashRefundsTotal) - fixCents
               );
-              const nextExpectedCents =
+              const nextExpectedCents = Math.max(
+                0,
                 toCents(targetShift.openingFloat) +
-                toCents(targetShift.cashSalesTotal) -
-                nextRefundsCents -
-                toCents(targetShift.paidOutsTotal);
+                  toCents(targetShift.cashSalesTotal) -
+                  nextRefundsCents -
+                  toCents(targetShift.paidOutsTotal)
+              );
               const nextVariance =
                 targetShift.countedCash !== null
                   ? fromCents(toCents(targetShift.countedCash) - nextExpectedCents)
@@ -1272,11 +1303,15 @@ posAndSalesRouter.patch(
                 0,
                 toCents(linkedShift.cashSalesTotal) + cashDeltaCents
               );
-              const nextExpectedCents =
+              const rawNextExpectedCents =
                 toCents(linkedShift.openingFloat) +
                 nextCashSalesCents -
                 toCents(linkedShift.cashRefundsTotal) -
                 toCents(linkedShift.paidOutsTotal);
+              if (cashDeltaCents < 0 && rawNextExpectedCents < 0) {
+                throw new Error('INSUFFICIENT_DRAWER_CASH');
+              }
+              const nextExpectedCents = Math.max(0, rawNextExpectedCents);
               const nextVariance =
                 linkedShift.countedCash !== null
                   ? fromCents(toCents(linkedShift.countedCash) - nextExpectedCents)
@@ -1378,6 +1413,12 @@ posAndSalesRouter.patch(
       if (msg.startsWith('MISSING_PRICE:')) {
         return res.status(422).json({
           error: `Unit price must be greater than zero for ${msg.split(':')[1]}.`,
+        });
+      }
+      if (msg === 'INSUFFICIENT_DRAWER_CASH') {
+        return res.status(422).json({
+          error:
+            'Cannot reduce cash payment on this sale because part of that cash was already refunded or paid out from the register drawer. A cash drawer cannot go negative.',
         });
       }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {
@@ -1707,12 +1748,20 @@ posAndSalesRouter.post(
                 )
               );
             if (openShift) {
-              const nextRefunds = toCents(openShift.cashRefundsTotal) + totalRefundCents;
-              const nextExpected =
+              const currentExpected = Math.max(
+                0,
                 toCents(openShift.openingFloat) +
-                toCents(openShift.cashSalesTotal) -
-                nextRefunds -
-                toCents(openShift.paidOutsTotal);
+                  toCents(openShift.cashSalesTotal) -
+                  toCents(openShift.cashRefundsTotal) -
+                  toCents(openShift.paidOutsTotal)
+              );
+              if (totalRefundCents > currentExpected) {
+                throw new Error(
+                  `INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpected)}:${fromCents(totalRefundCents)}`
+                );
+              }
+              const nextRefunds = toCents(openShift.cashRefundsTotal) + totalRefundCents;
+              const nextExpected = Math.max(0, currentExpected - totalRefundCents);
               await tx
                 .update(cashierShifts)
                 .set({
@@ -1758,6 +1807,12 @@ posAndSalesRouter.post(
       }
       if (msg === 'RETURN_QTY_EXCEEDED') {
         return res.status(422).json({ error: 'Return quantity exceeds remaining returnable quantity.' });
+      }
+      if (msg?.startsWith('INSUFFICIENT_DRAWER_CASH:')) {
+        const [, avail, needed] = msg.split(':');
+        return res.status(422).json({
+          error: `Insufficient cash in the active drawer (available: ${avail}) for a ${needed} cash refund. A cash drawer cannot go negative — use M-Pesa, Bank Transfer, or Credit Note instead.`,
+        });
       }
       console.error('Error processing return:', err);
       res.status(500).json({ error: 'Failed to process return.' });

@@ -290,7 +290,7 @@ export function SalesAndReturnsView({
   initialTab?: 'sales' | 'returns';
   onNavigate?: (nav: NavSectionKey) => void;
 }) {
-  const { activeTenant, branches, hasPermission, apiFetch } = useAuth();
+  const { activeTenant, branches, openShifts, hasPermission, apiFetch, refreshSession } = useAuth();
   const { showToast } = useToast();
 
   const [tab, setTab] = useState<'sales' | 'returns'>(initialTab);
@@ -1065,7 +1065,7 @@ export function SalesAndReturnsView({
           : 'Return processed and stock disposition updated.'
       );
       setReturnTargetSale(null);
-      await loadData();
+      await Promise.all([loadData(), refreshSession()]);
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to process return.', 'error');
     } finally {
@@ -2309,51 +2309,81 @@ export function SalesAndReturnsView({
               const saleBalanceDue = Math.max(0, Number(returnTargetSale.balanceDue || 0));
               const creditOffset = Math.min(saleBalanceDue, selectedGrossReturn);
               const netRefund = Math.max(0, selectedGrossReturn - creditOffset);
-              if (selectedGrossReturn <= 0 && saleBalanceDue <= 0) return null;
+              const activeDrawerForSale = openShifts.find(
+                (s) => s.branchId === returnTargetSale.branchId
+              );
+              const availableDrawerCash = activeDrawerForSale
+                ? Math.max(0, Number(activeDrawerForSale.expectedCash || 0))
+                : null;
+              const exceedsDrawerCash =
+                refundMethod === 'cash' &&
+                availableDrawerCash !== null &&
+                netRefund > availableDrawerCash + 0.005;
+
               return (
-                <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
-                  <div className="flex justify-between text-slate-600">
-                    <span>Returned Items Value</span>
-                    <span className="font-mono tabular-nums">
-                      {formatMoney(selectedGrossReturn, currency)}
-                    </span>
-                  </div>
-                  {saleBalanceDue > 0.005 && (
-                    <div className="flex justify-between text-amber-800">
-                      <span>
-                        Applied to Unpaid Credit (Sale Due: {formatMoney(saleBalanceDue, currency)})
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold">
-                        -{formatMoney(creditOffset, currency)}
-                      </span>
+                <>
+                  {(selectedGrossReturn > 0 || saleBalanceDue > 0) && (
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1">
+                      <div className="flex justify-between text-slate-600">
+                        <span>Returned Items Value</span>
+                        <span className="font-mono tabular-nums">
+                          {formatMoney(selectedGrossReturn, currency)}
+                        </span>
+                      </div>
+                      {saleBalanceDue > 0.005 && (
+                        <div className="flex justify-between text-amber-800">
+                          <span>
+                            Applied to Unpaid Credit (Sale Due: {formatMoney(saleBalanceDue, currency)})
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold">
+                            -{formatMoney(creditOffset, currency)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-900 font-semibold border-t border-slate-200 pt-1">
+                        <span>Net Refund Payable to Customer</span>
+                        <span className="font-mono tabular-nums text-red-700">
+                          {formatMoney(netRefund, currency)}
+                        </span>
+                      </div>
+                      {refundMethod === 'cash' && availableDrawerCash !== null && (
+                        <div className="flex justify-between text-[11px] text-slate-600 pt-1 border-t border-slate-200">
+                          <span>Available Cash in Active Drawer</span>
+                          <span className="font-mono font-semibold text-slate-900">
+                            {formatMoney(availableDrawerCash, currency)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
-                  <div className="flex justify-between text-slate-900 font-semibold border-t border-slate-200 pt-1">
-                    <span>Net Refund Payable to Customer</span>
-                    <span className="font-mono tabular-nums text-red-700">
-                      {formatMoney(netRefund, currency)}
-                    </span>
+
+                  {exceedsDrawerCash && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800">
+                      Insufficient cash in the active drawer ({formatMoney(availableDrawerCash!, currency)}) for a{' '}
+                      {formatMoney(netRefund, currency)} cash refund. A cash drawer cannot go negative — switch Refund
+                      Method to M-Pesa, Bank Transfer, or Credit Note.
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setReturnTargetSale(null)}
+                      className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingReturn || exceedsDrawerCash}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 disabled:bg-slate-300 rounded-lg"
+                    >
+                      {submittingReturn ? 'Processing...' : 'Authorize & Complete Return'}
+                    </button>
                   </div>
-                </div>
+                </>
               );
             })()}
-
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setReturnTargetSale(null)}
-                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submittingReturn}
-                className="px-4 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-lg"
-              >
-                {submittingReturn ? 'Processing...' : 'Authorize & Complete Return'}
-              </button>
-            </div>
           </form>
         )}
       </Modal>

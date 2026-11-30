@@ -442,11 +442,13 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
   if (openShift && cashTenderedCents > 0) {
     const netCashCents = Math.max(0, cashTenderedCents - changeGivenCents);
     const nextCashSales = toCents(openShift.cashSalesTotal) + netCashCents;
-    const nextExpected =
+    const nextExpected = Math.max(
+      0,
       toCents(openShift.openingFloat) +
-      nextCashSales -
-      toCents(openShift.cashRefundsTotal) -
-      toCents(openShift.paidOutsTotal);
+        nextCashSales -
+        toCents(openShift.cashRefundsTotal) -
+        toCents(openShift.paidOutsTotal)
+    );
     await tx
       .update(cashierShifts)
       .set({

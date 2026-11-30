@@ -115,6 +115,80 @@ export async function getRegisterPaymentBreakdowns(
   return map;
 }
 
+export async function reconcileNegativeShiftBalances(tenantId: string): Promise<void> {
+  const rows = await db
+    .select()
+    .from(cashierShifts)
+    .where(eq(cashierShifts.tenantId, tenantId));
+
+  for (const row of rows) {
+    const openingCents = Math.max(0, toCents(row.openingFloat));
+    const salesCents = Math.max(0, toCents(row.cashSalesTotal));
+    const refundsCents = Math.max(0, toCents(row.cashRefundsTotal));
+    const paidOutsCents = Math.max(0, toCents(row.paidOutsTotal));
+    const availableBeforeDeductions = openingCents + salesCents;
+    const rawExpectedCents = availableBeforeDeductions - refundsCents - paidOutsCents;
+    const storedExpectedCents = toCents(row.expectedCash);
+
+    if (storedExpectedCents >= 0 && rawExpectedCents >= 0) continue;
+
+    await db.transaction(async (tx) => {
+      const [fresh] = await tx
+        .select()
+        .from(cashierShifts)
+        .where(and(eq(cashierShifts.id, row.id), eq(cashierShifts.tenantId, tenantId)));
+      if (!fresh) return;
+
+      const fOpening = Math.max(0, toCents(fresh.openingFloat));
+      const fSales = Math.max(0, toCents(fresh.cashSalesTotal));
+      const fRefunds = Math.max(0, toCents(fresh.cashRefundsTotal));
+      const fPaidOuts = Math.max(0, toCents(fresh.paidOutsTotal));
+      const fAvail = fOpening + fSales;
+      const fRawExpected = fAvail - fRefunds - fPaidOuts;
+      const fStoredExpected = toCents(fresh.expectedCash);
+
+      if (fStoredExpected >= 0 && fRawExpected >= 0) return;
+
+      const excessCents = Math.max(0, fRefunds + fPaidOuts - fAvail);
+      const paidOutTrim = Math.min(fPaidOuts, excessCents);
+      const refundTrim = Math.min(fRefunds, excessCents - paidOutTrim);
+      const nextPaidOuts = fPaidOuts - paidOutTrim;
+      const nextRefunds = fRefunds - refundTrim;
+      const nextExpected = Math.max(0, fAvail - nextRefunds - nextPaidOuts);
+      const nextVariance =
+        fresh.countedCash !== null
+          ? fromCents(Math.max(0, toCents(fresh.countedCash)) - nextExpected)
+          : fresh.variance;
+
+      await tx
+        .update(cashierShifts)
+        .set({
+          paidOutsTotal: fromCents(nextPaidOuts),
+          cashRefundsTotal: fromCents(nextRefunds),
+          expectedCash: fromCents(nextExpected),
+          variance: nextVariance,
+        })
+        .where(eq(cashierShifts.id, fresh.id));
+
+      await tx.insert(auditLogs).values({
+        tenantId,
+        branchId: fresh.branchId,
+        action: 'SHIFT_NEGATIVE_BALANCE_RECONCILED',
+        entityType: 'cashier_shift',
+        entityId: fresh.id,
+        summary: {
+          previousExpectedCash: fresh.expectedCash,
+          previousPaidOutsTotal: fresh.paidOutsTotal,
+          previousCashRefundsTotal: fresh.cashRefundsTotal,
+          reconciledExpectedCash: fromCents(nextExpected),
+          reconciledPaidOutsTotal: fromCents(nextPaidOuts),
+          reconciledCashRefundsTotal: fromCents(nextRefunds),
+        },
+      });
+    });
+  }
+}
+
 export async function enrichShiftsWithCarryover<
   T extends Pick<
     typeof cashierShifts.$inferSelect,
@@ -150,9 +224,12 @@ export async function enrichShiftsWithCarryover<
       totalSalesAmount: fromCents(totalSalesCents),
     };
 
+    const safeExpectedCash = fromCents(Math.max(0, toCents(s.expectedCash)));
+
     if (s.status !== 'closed') {
       return {
         ...s,
+        expectedCash: safeExpectedCash,
         ...paymentFields,
         cashSubmitted: null,
         closingDrawerBalance: null,
@@ -162,6 +239,7 @@ export async function enrichShiftsWithCarryover<
     const meta = extractShiftCloseMeta(s, auditMap.get(s.id));
     return {
       ...s,
+      expectedCash: safeExpectedCash,
       ...paymentFields,
       cashSubmitted: meta.cashSubmitted,
       closingDrawerBalance: meta.closingDrawerBalance,

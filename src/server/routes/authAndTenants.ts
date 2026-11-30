@@ -14,7 +14,11 @@ import {
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
 import { ALL_PERMISSIONS, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
 import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
-import { enrichShiftsWithCarryover, getNextShiftFloatsByBranch } from '../services/shiftCarryover.ts';
+import {
+  enrichShiftsWithCarryover,
+  getNextShiftFloatsByBranch,
+  reconcileNegativeShiftBalances,
+} from '../services/shiftCarryover.ts';
 
 export const authAndTenantsRouter = Router();
 
@@ -91,6 +95,8 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .select()
       .from(branches)
       .where(eq(branches.tenantId, activeTenant.id));
+
+    await reconcileNegativeShiftBalances(activeTenant.id);
 
     const openShiftRows = await db
       .select({
