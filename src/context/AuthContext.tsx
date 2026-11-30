@@ -72,6 +72,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return data.session.access_token;
   }, []);
 
+  const clearWorkspaceState = useCallback(() => {
+    setDbUser(null);
+    setMemberships([]);
+    setActiveTenant(null);
+    setActiveMembership(null);
+    setBranches([]);
+    setOpenShifts([]);
+    setOpenBranchRegisters({});
+    setNextShiftFloats({});
+    setLoading(false);
+  }, []);
+
   const apiFetch = useCallback(
     async <T = unknown>(path: string, options: RequestInit = {}): Promise<T> => {
       const token = await getAccessToken();
@@ -100,12 +112,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error(`Server error (${res.status}): ${text.slice(0, 120)}`);
       }
 
+      if (res.status === 401) {
+        setAuthUser(null);
+        clearWorkspaceState();
+        throw new Error('Your session has expired. Please sign in again.');
+      }
+
       if (!res.ok) {
         throw new Error(payload.error || `Request failed (${res.status})`);
       }
       return payload as T;
     },
-    [getAccessToken, selectedTenantId, rolePreview]
+    [getAccessToken, selectedTenantId, rolePreview, clearWorkspaceState]
   );
 
   const loadMe = useCallback(
@@ -128,6 +146,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           json = text ? JSON.parse(text) : {};
         } catch {
           throw new Error(`Server error (${res.status}): ${text.slice(0, 120)}`);
+        }
+
+        if (res.status === 401) {
+          setAuthUser(null);
+          clearWorkspaceState();
+          throw new Error('Your session has expired. Please sign in again.');
         }
 
         if (!res.ok) {
@@ -159,20 +183,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     },
-    [getAccessToken, selectedTenantId, rolePreview]
+    [getAccessToken, selectedTenantId, rolePreview, clearWorkspaceState]
   );
-
-  const clearWorkspaceState = useCallback(() => {
-    setDbUser(null);
-    setMemberships([]);
-    setActiveTenant(null);
-    setActiveMembership(null);
-    setBranches([]);
-    setOpenShifts([]);
-    setOpenBranchRegisters({});
-    setNextShiftFloats({});
-    setLoading(false);
-  }, []);
 
   useEffect(() => {
     let active = true;

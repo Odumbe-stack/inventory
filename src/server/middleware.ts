@@ -45,10 +45,10 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
   try {
     verified = await verifySupabaseToken(token);
   } catch (err) {
-    console.warn(
-      '[Auth] Supabase access-token verification failed:',
-      err instanceof Error ? err.message : 'Unknown verification error'
-    );
+    const message = err instanceof Error ? err.message : 'Unknown verification error';
+    if (!message.includes('Auth session missing')) {
+      console.warn('[Auth] Supabase access-token verification failed:', message);
+    }
     return res.status(401).json({ error: 'Authentication expired or invalid.' });
   }
 
