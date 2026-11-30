@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, ne } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -58,6 +58,17 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
     await bootstrapInitialTenantIfEmpty(dbUser);
+
+    await db
+      .update(tenantUsers)
+      .set({ status: 'active', userId: dbUser.id })
+      .where(
+        and(
+          eq(tenantUsers.email, dbUser.email),
+          eq(tenantUsers.role, 'owner'),
+          ne(tenantUsers.status, 'active')
+        )
+      );
 
     const memberships = await db
       .select({
@@ -442,6 +453,17 @@ authAndTenantsRouter.get(
   requirePermission('admin:users'),
   async (req: AuthRequest, res) => {
     try {
+      await db
+        .update(tenantUsers)
+        .set({ status: 'active' })
+        .where(
+          and(
+            eq(tenantUsers.tenantId, req.tenant!.id),
+            eq(tenantUsers.role, 'owner'),
+            ne(tenantUsers.status, 'active')
+          )
+        );
+
       const rows = await db
         .select()
         .from(tenantUsers)
@@ -565,6 +587,40 @@ authAndTenantsRouter.patch(
         });
       }
 
+      if (existing.role === 'owner' && status === 'inactive') {
+        return res.status(403).json({
+          error: 'The owner account cannot be deactivated.',
+        });
+      }
+
+      const isSelfTarget =
+        existing.userId === req.dbUser!.id ||
+        existing.email.toLowerCase() === req.dbUser!.email.toLowerCase();
+
+      if (status === 'inactive' && isSelfTarget) {
+        return res.status(422).json({
+          error: 'You cannot deactivate your own active account.',
+        });
+      }
+
+      if (existing.role === 'owner' && nextRole !== 'owner') {
+        const activeOwners = await db
+          .select({ id: tenantUsers.id })
+          .from(tenantUsers)
+          .where(
+            and(
+              eq(tenantUsers.tenantId, req.tenant!.id),
+              eq(tenantUsers.role, 'owner'),
+              eq(tenantUsers.status, 'active')
+            )
+          );
+        if (isSelfTarget || activeOwners.length <= 1) {
+          return res.status(403).json({
+            error: 'Cannot remove the Owner role from your own account or the last active owner.',
+          });
+        }
+      }
+
       const validPermSet = new Set<string>(ALL_PERMISSIONS);
       const sanitizedRequestedPerms = Array.isArray(permissions)
         ? Array.from(
@@ -632,12 +688,19 @@ authAndTenantsRouter.patch(
         }
       }
 
+      const nextStatus =
+        nextRole === 'owner'
+          ? 'active'
+          : status === 'active' || status === 'inactive'
+            ? status
+            : existing.status;
+
       const [updated] = await db
         .update(tenantUsers)
         .set({
           role: nextRole,
           permissions: nextPerms,
-          status: status === 'active' || status === 'inactive' ? status : existing.status,
+          status: nextStatus,
           displayName: displayName ?? existing.displayName,
           defaultBranchId: defaultBranchId !== undefined ? defaultBranchId : existing.defaultBranchId,
         })

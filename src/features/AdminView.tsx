@@ -16,7 +16,7 @@ interface StaffRow {
 }
 
 export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'settings' | 'audit' | 'sql' }) {
-  const { activeTenant, activeMembership, branches, memberships, apiFetch, refreshSession, switchTenant } = useAuth();
+  const { activeTenant, activeMembership, dbUser, branches, memberships, apiFetch, refreshSession, switchTenant } = useAuth();
   const { showToast } = useToast();
   const isOwner = activeMembership?.effectiveRole === 'owner';
 
@@ -296,6 +296,16 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                 <tbody className="divide-y divide-slate-100">
                   {staff.map((s) => {
                     const isStaffOwner = s.role === 'owner';
+                    const isSelf =
+                      Boolean(dbUser?.email) &&
+                      s.email.toLowerCase() === dbUser!.email.toLowerCase();
+                    const activeOwnerCount = staff.filter(
+                      (u) => u.role === 'owner' && u.status === 'active'
+                    ).length;
+                    const cannotDemoteOwner =
+                      isStaffOwner && (isSelf || activeOwnerCount <= 1);
+                    const cannotDeactivate =
+                      s.status === 'active' && (isStaffOwner || isSelf);
                     const hasRoleDefaultRegister =
                       isStaffOwner || s.role === 'cashier' || s.role === 'manager';
                     const hasRegisterAccess =
@@ -310,9 +320,14 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                         <td className="px-4 py-3">
                           <select
                             value={s.role}
-                            disabled={!isOwner && isStaffOwner}
+                            disabled={(!isOwner && isStaffOwner) || cannotDemoteOwner}
+                            title={
+                              cannotDemoteOwner
+                                ? 'The active Owner role cannot be removed from your account or the sole owner.'
+                                : undefined
+                            }
                             onChange={(e) => handleUpdateStaff(s.id, { role: e.target.value })}
-                            className="border border-slate-300 rounded px-2 py-1 text-xs capitalize disabled:bg-slate-100"
+                            className="border border-slate-300 rounded px-2 py-1 text-xs capitalize disabled:bg-slate-100 disabled:text-slate-600"
                           >
                             {isOwner && <option value="owner">Owner</option>}
                             <option value="manager">Manager</option>
@@ -414,18 +429,33 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            disabled={!isOwner && isStaffOwner}
-                            onClick={() =>
-                              handleUpdateStaff(s.id, {
-                                status: s.status === 'active' ? 'inactive' : 'active',
-                              })
-                            }
-                            className="px-2.5 py-1 border border-slate-300 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            {s.status === 'active' ? 'Deactivate' : 'Activate'}
-                          </button>
+                          {isStaffOwner && s.status === 'active' ? (
+                            <span
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-teal-200 bg-teal-50 text-[11px] font-semibold text-teal-800"
+                              title="The owner account cannot be deactivated."
+                            >
+                              <Lock className="w-3 h-3" />
+                              Protected
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={(!isOwner && isStaffOwner) || cannotDeactivate}
+                              title={
+                                isSelf && s.status === 'active'
+                                  ? 'You cannot deactivate your own active account.'
+                                  : undefined
+                              }
+                              onClick={() =>
+                                handleUpdateStaff(s.id, {
+                                  status: s.status === 'active' ? 'inactive' : 'active',
+                                })
+                              }
+                              className="px-2.5 py-1 border border-slate-300 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              {s.status === 'active' ? 'Deactivate' : 'Activate'}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     );
