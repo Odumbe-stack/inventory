@@ -155,42 +155,7 @@ export function downloadReceiptPdf(
   const center = 40;
   let y = 9;
 
-  // Identity watermark layer drawn behind all receipt content
-  const businessTitle = (activeTenant.receiptHeader || activeTenant.name || 'BENTOS HARDWARE').toUpperCase();
-  const titleWords = businessTitle.split(/[^A-Za-z0-9]+/).filter(Boolean);
-  const monogram =
-    titleWords.length >= 2
-      ? `${titleWords[0][0]}${titleWords[1][0]}`
-      : titleWords.length === 1 && titleWords[0].length >= 2
-        ? titleWords[0].slice(0, 2)
-        : 'BH';
-
-  const stampY = Math.round(pageHeight * 0.52);
-  doc.setDrawColor(232, 236, 241);
-  doc.setLineWidth(0.45);
-  doc.circle(center, stampY, 16, 'S');
-  doc.setLineWidth(0.25);
-  doc.circle(center, stampY, 14.2, 'S');
-
-  doc.setTextColor(230, 234, 240);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(22);
-  doc.text(monogram, center, stampY + 1, { align: 'center' });
-  doc.setFontSize(5.5);
-  doc.text(businessTitle, center, stampY + 6.5, { align: 'center' });
-  doc.setFontSize(4.8);
-  doc.text(sale.receiptNumber, center, stampY + 10.2, { align: 'center' });
-
-  // Subtle diagonal repeating identity bands
-  doc.setTextColor(236, 240, 244);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  for (let wy = 34; wy < pageHeight - 15; wy += 48) {
-    if (Math.abs(wy - stampY) > 18) {
-      doc.text(`${businessTitle} · ${monogram}`, center, wy, { align: 'center', angle: 28 });
-    }
-  }
-
+  // Clean thermal receipt: keep the paper uncluttered and easy to read.
   // Restore crisp ink for receipt foreground
   doc.setTextColor(15, 23, 42);
   doc.setLineWidth(0.2);
@@ -206,7 +171,11 @@ export function downloadReceiptPdf(
   // Header
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(activeTenant.receiptHeader.toUpperCase(), center, y, { align: 'center' });
+  doc.text((activeTenant.receiptHeader || activeTenant.name || 'STORE').toUpperCase(), center, y, { align: 'center' });
+  y += 4;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.text('OFFICIAL SALES RECEIPT', center, y, { align: 'center' });
   y += 4.5;
 
   doc.setFont('helvetica', 'normal');
@@ -310,11 +279,15 @@ export function downloadReceiptPdf(
   doc.text(formatMoney(sale.taxTotal, currency), right, y, { align: 'right' });
   y += 4.5;
 
+  doc.setFillColor(15, 23, 42);
+  doc.rect(left, y - 3.5, right - left, 9, 'F');
+  doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text('Grand Total', left, y);
-  doc.text(formatMoney(sale.grandTotal, currency), right, y, { align: 'right' });
-  y += 5;
+  doc.text('TOTAL PAYABLE', left + 2, y + 2);
+  doc.text(formatMoney(sale.grandTotal, currency), right - 2, y + 2, { align: 'right' });
+  doc.setTextColor(15, 23, 42);
+  y += 10;
 
   drawDashedLine();
 
@@ -349,6 +322,10 @@ export function downloadReceiptPdf(
   drawDashedLine();
 
   // Footer
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text('THANK YOU FOR SHOPPING WITH US!', center, y, { align: 'center' });
+  y += 4;
   if (activeTenant.receiptFooter) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.2);
