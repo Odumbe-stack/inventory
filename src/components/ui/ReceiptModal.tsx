@@ -17,6 +17,12 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
   const { showToast } = useToast();
   if (!sale || !activeTenant) return null;
 
+  // API responses can vary between newly completed sales and reloaded history.
+  // Normalize nested collections so an incomplete payload never crashes the receipt view.
+  const receiptItems = Array.isArray(sale.items) ? sale.items : [];
+  const receiptPayments = Array.isArray(sale.payments) ? sale.payments : [];
+  const printableSale: Sale = { ...sale, items: receiptItems, payments: receiptPayments };
+
   const currency = activeTenant.currency;
   const tz = activeTenant.timezone;
   const hasMultipleBranches = branches.length > 1;
@@ -26,7 +32,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
       title: `Receipt ${sale.receiptNumber}`,
       thermal: true,
       onPrintBlocked: () => {
-        downloadReceiptPdf(sale, activeTenant, hasMultipleBranches);
+        downloadReceiptPdf(printableSale, activeTenant, hasMultipleBranches);
         showToast(
           'Browser preview blocked the print dialog — downloaded printable PDF receipt instead.'
         );
@@ -130,7 +136,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {sale.items.map((item) => (
+              {receiptItems.length > 0 ? receiptItems.map((item) => (
                 <tr key={item.id}>
                   <td className="py-2 pr-2">
                     <div className="font-medium text-slate-900">{item.productName}</div>
@@ -146,7 +152,13 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
                     {formatMoney(item.lineTotal, currency)}
                   </td>
                 </tr>
-              ))}
+              )) : (
+                <tr>
+                  <td colSpan={3} className="py-3 text-center text-amber-700">
+                    No product line details were returned for this sale.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
 
@@ -175,7 +187,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
 
           <div className="border-t border-dashed border-slate-300 pt-3 space-y-1">
             <div className="text-slate-500 font-medium mb-1">Payments Recorded</div>
-            {sale.payments.map((p) => (
+            {receiptPayments.length > 0 ? receiptPayments.map((p) => (
               <div key={p.id} className="flex justify-between">
                 <span className="uppercase text-slate-700">
                   {p.method.replace('_', ' ')}
@@ -183,7 +195,9 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
                 </span>
                 <span className="font-mono">{formatMoney(p.amount, currency)}</span>
               </div>
-            ))}
+            )) : (
+              <p className="text-amber-700">No payment details were returned for this sale.</p>
+            )}
             {Number(sale.changeGiven) > 0 && (
               <div className="flex justify-between font-semibold text-slate-900 pt-1">
                 <span>Change Given</span>
