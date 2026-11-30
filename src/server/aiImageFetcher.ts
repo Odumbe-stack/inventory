@@ -182,7 +182,12 @@ export async function fetchProductImageWithAi(params: {
   categoryName?: string;
   customQuery?: string;
 }): Promise<FetchedProductImage> {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     const err = new Error(
       'Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets to fetch images with AI.'
