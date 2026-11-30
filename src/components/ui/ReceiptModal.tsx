@@ -41,7 +41,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
   };
 
   const handleDownloadPdf = () => {
-    downloadReceiptPdf(sale, activeTenant, hasMultipleBranches);
+    downloadReceiptPdf(printableSale, activeTenant, hasMultipleBranches);
     showToast(`Downloaded receipt-${sale.receiptNumber}.pdf`);
   };
 
