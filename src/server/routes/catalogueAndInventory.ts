@@ -281,6 +281,76 @@ catalogueAndInventoryRouter.post(
   }
 );
 
+catalogueAndInventoryRouter.patch(
+  '/categories/:id',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('products:manage'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const categoryId = req.params.id;
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (!UUID_RE.test(categoryId)) {
+        return res.status(400).json({ error: 'Invalid category ID.' });
+      }
+
+      const [existing] = await db
+        .select()
+        .from(categories)
+        .where(and(eq(categories.id, categoryId), eq(categories.tenantId, tenantId)));
+
+      if (!existing) {
+        return res.status(404).json({ error: 'Category not found.' });
+      }
+
+      const { name, description } = req.body;
+      const nextName = name !== undefined ? String(name).trim() : existing.name;
+      if (!nextName) {
+        return res.status(400).json({ error: 'Category name is required.' });
+      }
+
+      const nextDescription =
+        description !== undefined
+          ? typeof description === 'string' && description.trim()
+            ? description.trim()
+            : null
+          : existing.description;
+
+      const [updated] = await db
+        .update(categories)
+        .set({
+          name: nextName,
+          description: nextDescription,
+        })
+        .where(and(eq(categories.id, categoryId), eq(categories.tenantId, tenantId)))
+        .returning();
+
+      await db.insert(auditLogs).values({
+        tenantId,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'CATEGORY_UPDATED',
+        entityType: 'category',
+        entityId: updated.id,
+        summary: {
+          previousName: existing.name,
+          name: updated.name,
+          description: updated.description,
+        },
+      });
+
+      res.json({ data: updated });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === '23505') {
+        return res.status(409).json({ error: 'A category with this name already exists.' });
+      }
+      console.error('Error updating category:', err);
+      res.status(500).json({ error: 'Failed to update category.' });
+    }
+  }
+);
+
 // Units of Measure
 catalogueAndInventoryRouter.get('/units', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {

@@ -170,7 +170,9 @@ export function ProductsAndUnitsView() {
   const [saving, setSaving] = useState(false);
 
   // New / Edit Category & Unit forms
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null);
   const [newCatName, setNewCatName] = useState('');
+  const [newCatDesc, setNewCatDesc] = useState('');
   const [editingUnit, setEditingUnit] = useState<UnitOfMeasure | null>(null);
   const [newUnitCode, setNewUnitCode] = useState('');
   const [newUnitName, setNewUnitName] = useState('');
@@ -731,19 +733,41 @@ export function ProductsAndUnitsView() {
     }
   };
 
-  const handleCreateCategory = async (e: React.FormEvent) => {
+  const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/categories', {
-        method: 'POST',
-        body: JSON.stringify({ name: newCatName }),
-      });
+      if (editingCategory) {
+        await apiFetch(`/categories/${editingCategory.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: newCatName, description: newCatDesc }),
+        });
+        showToast('Category updated.');
+        setEditingCategory(null);
+      } else {
+        await apiFetch('/categories', {
+          method: 'POST',
+          body: JSON.stringify({ name: newCatName, description: newCatDesc }),
+        });
+        showToast('Category added.');
+      }
       setNewCatName('');
-      showToast('Category added.');
+      setNewCatDesc('');
       await loadAll();
     } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to create category.', 'error');
+      showToast((err as Error)?.message || 'Failed to save category.', 'error');
     }
+  };
+
+  const startEditCategory = (cat: Category) => {
+    setEditingCategory(cat);
+    setNewCatName(cat.name);
+    setNewCatDesc(cat.description || '');
+  };
+
+  const cancelEditCategory = () => {
+    setEditingCategory(null);
+    setNewCatName('');
+    setNewCatDesc('');
   };
 
   const handleSaveUnit = async (e: React.FormEvent) => {
@@ -1822,24 +1846,53 @@ export function ProductsAndUnitsView() {
                   <tr>
                     <th className="px-4 py-3 font-medium">Category Name</th>
                     <th className="px-4 py-3 font-medium">Description</th>
+                    {canManage && <th className="px-4 py-3 font-medium text-right">Action</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {categories.map((c) => (
-                    <tr key={c.id}>
-                      <td className="px-4 py-3 font-medium text-slate-900">{c.name}</td>
-                      <td className="px-4 py-3 text-slate-500">{c.description || '-'}</td>
-                    </tr>
-                  ))}
+                  {categories.map((c) => {
+                    const isEditingThis = editingCategory?.id === c.id;
+                    return (
+                      <tr key={c.id} className={isEditingThis ? 'bg-teal-50/50' : 'hover:bg-slate-50'}>
+                        <td className="px-4 py-3 font-medium text-slate-900">{c.name}</td>
+                        <td className="px-4 py-3 text-slate-500">{c.description || '-'}</td>
+                        {canManage && (
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => startEditCategory(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-800 border border-teal-200 bg-teal-50/70 hover:bg-teal-100 rounded"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              Edit
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
             {canManage && (
               <form
-                onSubmit={handleCreateCategory}
+                onSubmit={handleSaveCategory}
                 className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-5 space-y-4 h-fit"
               >
-                <h3 className="font-display font-semibold text-sm text-slate-900">Add Category</h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display font-semibold text-sm text-slate-900">
+                    {editingCategory ? `Edit Category — ${editingCategory.name}` : 'Add Category'}
+                  </h3>
+                  {editingCategory && (
+                    <button
+                      type="button"
+                      onClick={cancelEditCategory}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     Category Name
@@ -1853,12 +1906,35 @@ export function ProductsAndUnitsView() {
                     className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="w-full py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                >
-                  Create Category
-                </button>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Description (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newCatDesc}
+                    onChange={(e) => setNewCatDesc(e.target.value)}
+                    placeholder="Short category notes"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  {editingCategory && (
+                    <button
+                      type="button"
+                      onClick={cancelEditCategory}
+                      className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="flex-1 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                  >
+                    {editingCategory ? 'Save Changes' : 'Create Category'}
+                  </button>
+                </div>
               </form>
             )}
           </div>
