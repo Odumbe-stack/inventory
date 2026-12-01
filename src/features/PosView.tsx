@@ -1674,7 +1674,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         notes={notes}
         onChangeNotes={setNotes}
         payments={payments}
-        onChangePayments={setPayments}
+        onChangePayments={(action) => {
+          setPayments(action);
+          setSelectedIncomingPayment(null);
+        }}
         submitting={submitting}
         onConfirmSale={handleConfirmSale}
         selectedIncomingPayment={selectedIncomingPayment}
@@ -1688,10 +1691,20 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         currency={currency}
         apiFetch={apiFetch}
         onSelect={(transaction) => {
+          const mpesaLineCount = payments.filter((payment) => payment.method === 'mpesa').length;
+          if (mpesaLineCount !== 1) {
+            showToast('Keep exactly one M-Pesa payment line before selecting a Paybill receipt.', 'error');
+            return;
+          }
           setSelectedIncomingPayment(transaction);
-          setPayments((prev) => prev.map((payment) => payment.method === 'mpesa'
-            ? { ...payment, amount: Number(transaction.amount).toFixed(2), providerReference: '' }
-            : payment));
+          setPayments((prev) => {
+            let assigned = false;
+            return prev.map((payment) => {
+              if (payment.method !== 'mpesa' || assigned) return payment;
+              assigned = true;
+              return { ...payment, amount: Number(transaction.amount).toFixed(2), providerReference: '' };
+            });
+          });
           setPaybillPickerOpen(false);
           showToast(`Paybill receipt ${transaction.receiptNumber} selected.`);
         }}
