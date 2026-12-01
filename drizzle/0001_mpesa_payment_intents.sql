@@ -26,3 +26,5 @@ CREATE INDEX IF NOT EXISTS mpesa_intents_status_idx
 
 CREATE UNIQUE INDEX IF NOT EXISTS mpesa_intents_sale_id_unique_idx
   ON mpesa_payment_intents(sale_id) WHERE sale_id IS NOT NULL;
+
+ALTER TABLE mpesa_payment_intents ADD COLUMN IF NOT EXISTS callback_token_hash text;
