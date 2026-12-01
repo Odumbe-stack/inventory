@@ -1,13 +1,18 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Delete,
   Download,
   Image as ImageIcon,
+  Loader2,
   Lock,
   Plus,
   Printer,
   RefreshCw,
+  Search,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -33,6 +38,27 @@ export interface IncomingMpesaTransaction {
   branchId?: string | null;
 }
 
+export interface MpesaPosCapabilities {
+  stkPushConfigured: boolean;
+  paybillC2bActive: boolean;
+  shortcode: string | null;
+  accountType: 'paybill' | 'till' | null;
+  environment: 'sandbox' | 'production' | null;
+  stkMissingReason: string | null;
+}
+
+export interface MpesaStkSession {
+  checkoutRequestId: string;
+  accountReference: string;
+  phoneNumber: string;
+  amount: number;
+  status: 'prompting' | 'pending' | 'callback_received' | 'succeeded' | 'failed';
+  mpesaReceiptNumber: string | null;
+  statusMessage: string;
+  hasCallback: boolean;
+  fetching: boolean;
+}
+
 interface MpesaTransactionPickerModalProps {
   open: boolean;
   onClose: () => void;
@@ -48,6 +74,7 @@ export function MpesaTransactionPickerModal({
   const [transactions, setTransactions] = useState<IncomingMpesaTransaction[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
 
   const loadTransactions = async () => {
     if (!branchId) {
@@ -69,25 +96,54 @@ export function MpesaTransactionPickerModal({
   };
 
   useEffect(() => {
-    if (open) loadTransactions();
+    if (open) {
+      setSearchTerm('');
+      loadTransactions();
+    }
   }, [open, branchId]);
+
+  const filteredTransactions = transactions.filter((t) => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      t.receiptNumber.toLowerCase().includes(q) ||
+      (t.phoneNumber || '').toLowerCase().includes(q) ||
+      (t.accountReference || '').toLowerCase().includes(q) ||
+      String(t.amount).includes(q)
+    );
+  });
 
   return (
     <Modal open={open} onClose={onClose} title="Select Paybill Receipt" subtitle="Only confirmed, unused payments for this business are shown." maxWidth="max-w-2xl">
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <p className="text-xs text-slate-500">Choose the customer's payment receipt to apply to this sale.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Filter by M-Pesa code, phone, or amount..."
+              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs"
+            />
+          </div>
           <button type="button" onClick={loadTransactions} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Fetch Latest
           </button>
         </div>
         {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
         {loading ? (
-          <div className="py-10 text-center text-sm text-slate-500">Loading confirmed payments...</div>
-        ) : transactions.length === 0 ? (
+          <div className="py-10 text-center text-sm text-slate-500">Fetching confirmed M-Pesa payments...</div>
+        ) : filteredTransactions.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center">
-            <p className="text-sm font-semibold text-slate-700">No available Paybill receipts</p>
-            <p className="mt-1 text-xs text-slate-500">A payment will appear here after Safaricom confirms it.</p>
+            <p className="text-sm font-semibold text-slate-700">
+              {transactions.length === 0 ? 'No available Paybill receipts' : 'No matching Paybill receipts'}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {transactions.length === 0
+                ? 'A payment will appear here after Safaricom confirms it. Click Fetch Latest to check again.'
+                : 'Try a different M-Pesa code or phone filter.'}
+            </p>
           </div>
         ) : (
           <div className="max-h-[55vh] overflow-auto rounded-lg border border-slate-200">
@@ -102,7 +158,7 @@ export function MpesaTransactionPickerModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {transactions.map((transaction) => (
+                {filteredTransactions.map((transaction) => (
                   <tr key={transaction.id} className="hover:bg-teal-50/50">
                     <td className="px-3 py-3">
                       <div className="font-mono font-bold text-slate-900">{transaction.receiptNumber}</div>
@@ -193,6 +249,11 @@ interface CheckoutModalProps {
   onConfirmSale: () => Promise<void>;
   selectedIncomingPayment?: IncomingMpesaTransaction | null;
   onChoosePaybillReceipt: () => void;
+  mpesaCapabilities?: MpesaPosCapabilities | null;
+  stkSession?: MpesaStkSession | null;
+  onSendStkPrompt?: () => Promise<void>;
+  onFetchStkStatus?: () => Promise<void>;
+  onResetStkSession?: () => void;
 }
 
 export function PosCheckoutModal({
@@ -220,7 +281,13 @@ export function PosCheckoutModal({
   onConfirmSale,
   selectedIncomingPayment,
   onChoosePaybillReceipt,
+  mpesaCapabilities,
+  stkSession,
+  onSendStkPrompt,
+  onFetchStkStatus,
+  onResetStkSession,
 }: CheckoutModalProps) {
+  const [copiedCode, setCopiedCode] = useState(false);
   const totalTendered = payments.reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0)), 0);
   const change = Math.max(0, totalTendered - grandTotal);
   const balanceDue = Math.max(0, grandTotal - totalTendered);
@@ -235,6 +302,27 @@ export function PosCheckoutModal({
 
   const selectedCustomer = customers.find((c) => c.id === selectedCustomerId);
   const hasCreditLine = payments.some((p) => p.method === 'credit' && Number(p.amount) > 0);
+  const hasMpesaSelected =
+    mode === 'mpesa' || payments.some((p) => p.method === 'mpesa' && Number(p.amount) > 0);
+  const showMpesaSetupWarning =
+    hasMpesaSelected &&
+    !selectedIncomingPayment &&
+    mpesaCapabilities != null &&
+    !mpesaCapabilities.stkPushConfigured;
+  const stkActive = Boolean(stkSession && stkSession.status !== 'failed');
+  const stkLocked = Boolean(
+    stkSession &&
+      (stkSession.status === 'prompting' ||
+        stkSession.status === 'pending' ||
+        stkSession.status === 'callback_received' ||
+        stkSession.status === 'succeeded')
+  );
+
+  const copyMpesaCode = (code: string) => {
+    void navigator.clipboard?.writeText(code);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  };
 
   const addPaymentRow = () => {
     const remaining = Math.max(0, grandTotal - totalTendered);
@@ -366,48 +454,76 @@ export function PosCheckoutModal({
         )}
 
         {(mode === 'mpesa' || mode === 'card') && payments[0] && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Amount ({currency})
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={payments[0].amount}
-                onChange={(e) =>
-                  onChangePayments([{ ...payments[0], amount: e.target.value }])
-                }
-                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono font-semibold text-right"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {mode === 'mpesa' ? (selectedIncomingPayment ? 'Selected Paybill Receipt' : 'Safaricom Phone Number') : 'Card Approval Ref'}
-              </label>
-              {mode === 'mpesa' && selectedIncomingPayment ? (
-                <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2">
-                  <div className="font-mono text-sm font-bold text-teal-900">{selectedIncomingPayment.receiptNumber}</div>
-                  <div className="mt-0.5 text-[11px] text-teal-800">{formatMoney(Number(selectedIncomingPayment.amount), currency)} · confirmed Paybill payment</div>
-                </div>
-              ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Amount ({currency})
+                </label>
                 <input
-                  type={mode === 'mpesa' ? 'tel' : 'text'}
-                  autoFocus
-                  placeholder={mode === 'mpesa' ? '0712345678' : 'e.g. AUTH-4920'}
-                  value={payments[0].providerReference}
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  disabled={mode === 'mpesa' && (stkLocked || Boolean(selectedIncomingPayment))}
+                  value={payments[0].amount}
                   onChange={(e) =>
-                    onChangePayments([{ ...payments[0], providerReference: e.target.value }])
+                    onChangePayments([{ ...payments[0], amount: e.target.value }])
                   }
-                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono font-semibold text-right disabled:bg-slate-100"
                 />
-              )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  {mode === 'mpesa' ? (selectedIncomingPayment ? 'Selected Paybill Receipt' : 'Safaricom Phone Number') : 'Card Approval Ref'}
+                </label>
+                {mode === 'mpesa' && selectedIncomingPayment ? (
+                  <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2">
+                    <div className="font-mono text-sm font-bold text-teal-900">{selectedIncomingPayment.receiptNumber}</div>
+                    <div className="mt-0.5 text-[11px] text-teal-800">{formatMoney(Number(selectedIncomingPayment.amount), currency)} · confirmed Paybill payment</div>
+                  </div>
+                ) : (
+                  <input
+                    type={mode === 'mpesa' ? 'tel' : 'text'}
+                    autoFocus
+                    disabled={mode === 'mpesa' && stkLocked}
+                    placeholder={mode === 'mpesa' ? '0712345678' : 'e.g. AUTH-4920'}
+                    value={payments[0].providerReference}
+                    onChange={(e) =>
+                      onChangePayments([{ ...payments[0], providerReference: e.target.value }])
+                    }
+                    className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono disabled:bg-slate-100"
+                  />
+                )}
+              </div>
             </div>
+
             {mode === 'mpesa' && (
-              <button type="button" onClick={onChoosePaybillReceipt} className="text-xs font-semibold text-teal-700 hover:text-teal-900">
-                {selectedIncomingPayment ? 'Change Paybill receipt' : 'Or select a confirmed Paybill receipt'}
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={stkLocked || submitting}
+                  onClick={onChoosePaybillReceipt}
+                  className="text-xs font-semibold text-teal-700 hover:text-teal-900 disabled:opacity-50"
+                >
+                  {selectedIncomingPayment ? 'Change Paybill receipt' : 'Or select a confirmed Paybill receipt'}
+                </button>
+                {!selectedIncomingPayment && !stkActive && onSendStkPrompt && (
+                  <button
+                    type="button"
+                    disabled={
+                      submitting ||
+                      Boolean(mpesaCapabilities && !mpesaCapabilities.stkPushConfigured) ||
+                      !payments[0].providerReference.trim() ||
+                      Number(payments[0].amount) < 1
+                    }
+                    onClick={() => void onSendStkPrompt()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 px-3 py-1.5 text-xs font-semibold text-white"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Send STK Prompt &amp; Fetch Code
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -430,6 +546,7 @@ export function PosCheckoutModal({
                 <div className="col-span-4">
                   <select
                     value={p.method}
+                    disabled={p.method === 'mpesa' && stkLocked}
                     onChange={(e) =>
                       onChangePayments((prev) =>
                         prev.map((row) =>
@@ -439,7 +556,7 @@ export function PosCheckoutModal({
                         )
                       )
                     }
-                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-2 text-xs text-slate-900"
+                    className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-2 text-xs text-slate-900 disabled:opacity-60"
                   >
                     <option value="cash">Cash</option>
                     <option value="mpesa">M-Pesa</option>
@@ -453,6 +570,7 @@ export function PosCheckoutModal({
                     type="number"
                     step="0.01"
                     min="0"
+                    disabled={p.method === 'mpesa' && (stkLocked || Boolean(selectedIncomingPayment))}
                     placeholder="Amount"
                     value={p.amount}
                     onChange={(e) =>
@@ -460,14 +578,19 @@ export function PosCheckoutModal({
                         prev.map((row) => (row.id === p.id ? { ...row, amount: e.target.value } : row))
                       )
                     }
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-mono text-right"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-mono text-right disabled:bg-slate-100"
                   />
                 </div>
                 <div className="col-span-3">
                   <input
                     type="text"
-                    placeholder="Ref #"
-                    value={p.providerReference}
+                    disabled={p.method === 'mpesa' && (stkLocked || Boolean(selectedIncomingPayment))}
+                    placeholder={p.method === 'mpesa' ? '07... phone' : 'Ref #'}
+                    value={
+                      p.method === 'mpesa' && selectedIncomingPayment
+                        ? selectedIncomingPayment.receiptNumber
+                        : p.providerReference
+                    }
                     onChange={(e) =>
                       onChangePayments((prev) =>
                         prev.map((row) =>
@@ -475,30 +598,141 @@ export function PosCheckoutModal({
                         )
                       )
                     }
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-xs font-mono"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-xs font-mono disabled:bg-slate-100"
                   />
                 </div>
-                {p.method === 'mpesa' && (
-                  <div className="col-span-12 -mt-1">
-                    <button type="button" onClick={onChoosePaybillReceipt} className="text-[11px] font-semibold text-teal-700 hover:text-teal-900">
-                      {selectedIncomingPayment ? `Paybill receipt: ${selectedIncomingPayment.receiptNumber} · Change receipt` : 'Select confirmed Paybill receipt (or enter an STK phone number in Ref #)'}
-                    </button>
-                  </div>
-                )}
                 <div className="col-span-1 text-right">
                   {payments.length > 1 && (
                     <button
                       type="button"
+                      disabled={p.method === 'mpesa' && stkLocked}
                       onClick={() => onChangePayments((prev) => prev.filter((row) => row.id !== p.id))}
-                      className="text-slate-400 hover:text-red-600 p-1"
+                      className="text-slate-400 hover:text-red-600 p-1 disabled:opacity-40"
                       aria-label="Remove payment"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
+                {p.method === 'mpesa' && (
+                  <div className="col-span-12 -mt-1 flex flex-wrap items-center justify-between gap-2">
+                    <button type="button" disabled={stkLocked} onClick={onChoosePaybillReceipt} className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 disabled:opacity-50">
+                      {selectedIncomingPayment ? `Paybill receipt: ${selectedIncomingPayment.receiptNumber} · Change receipt` : 'Select confirmed Paybill receipt (or enter phone for STK Push)'}
+                    </button>
+                    {!selectedIncomingPayment && !stkActive && onSendStkPrompt && (
+                      <button
+                        type="button"
+                        disabled={
+                          submitting ||
+                          Boolean(mpesaCapabilities && !mpesaCapabilities.stkPushConfigured) ||
+                          !p.providerReference.trim() ||
+                          Number(p.amount) < 1
+                        }
+                        onClick={() => void onSendStkPrompt()}
+                        className="inline-flex items-center gap-1 rounded bg-teal-700 hover:bg-teal-800 disabled:bg-slate-300 px-2.5 py-1 text-[11px] font-semibold text-white"
+                      >
+                        <Smartphone className="w-3 h-3" />
+                        Prompt &amp; Fetch Code
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
+          </div>
+        )}
+
+        {hasMpesaSelected && !selectedIncomingPayment && stkSession && (
+          <div
+            className={`rounded-lg border p-3 text-xs space-y-2 ${
+              stkSession.status === 'failed'
+                ? 'border-red-200 bg-red-50 text-red-900'
+                : stkSession.mpesaReceiptNumber
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                  : 'border-sky-200 bg-sky-50 text-sky-950'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold">
+                {stkSession.status === 'failed' ? (
+                  <span>M-Pesa Prompt Failed</span>
+                ) : stkSession.mpesaReceiptNumber ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span>M-Pesa Payment Confirmed</span>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-sky-700 shrink-0" />
+                    <span>Waiting for Customer PIN ({stkSession.phoneNumber})</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {stkSession.status !== 'failed' &&
+                  !(stkSession.status === 'succeeded' && stkSession.hasCallback && stkSession.mpesaReceiptNumber) &&
+                  onFetchStkStatus && (
+                    <button
+                      type="button"
+                      disabled={stkSession.fetching}
+                      onClick={() => void onFetchStkStatus()}
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${stkSession.fetching ? 'animate-spin' : ''}`} />
+                      {stkSession.fetching ? 'Fetching...' : 'Fetch M-Pesa Code'}
+                    </button>
+                  )}
+                {onResetStkSession && !submitting && (
+                  <button
+                    type="button"
+                    onClick={onResetStkSession}
+                    className="text-[11px] font-semibold underline hover:opacity-80"
+                  >
+                    {stkSession.status === 'failed' ? 'Try Again' : 'Reset'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {stkSession.mpesaReceiptNumber ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-300 bg-white px-3 py-2">
+                <div>
+                  <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
+                    Fetched M-Pesa Transaction Code
+                  </div>
+                  <div className="font-mono text-base font-bold tracking-wider text-emerald-800">
+                    {stkSession.mpesaReceiptNumber}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs font-semibold text-slate-700">
+                    {formatMoney(stkSession.amount, currency)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyMpesaCode(stkSession.mpesaReceiptNumber!)}
+                    className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    {copiedCode ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                    {copiedCode ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            <p className="text-[11px] leading-relaxed opacity-90">{stkSession.statusMessage}</p>
+          </div>
+        )}
+
+        {showMpesaSetupWarning && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+            <div className="font-semibold">M-Pesa STK Push Not Configured</div>
+            <p className="mt-0.5 text-[11px] leading-relaxed">
+              {mpesaCapabilities?.paybillC2bActive
+                ? 'STK Push is not configured, but Paybill receipts are active. Select a confirmed Paybill receipt to complete this M-Pesa payment.'
+                : mpesaCapabilities?.stkMissingReason ||
+                  'This business has not configured its own Daraja credentials yet. Ask an administrator to configure Paybill/Till credentials in Settings → M-Pesa Paybill / Till Integration.'}
+            </p>
           </div>
         )}
 
@@ -543,7 +777,7 @@ export function PosCheckoutModal({
           </button>
           <button
             type="submit"
-            disabled={submitting || totalTendered <= 0}
+            disabled={submitting || totalTendered <= 0 || showMpesaSetupWarning}
             className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 rounded-lg"
           >
             <CheckCircle2 className="w-4 h-4" />

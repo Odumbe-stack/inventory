@@ -51,6 +51,16 @@ class DarajaResponseError extends Error {
   }
 }
 
+class MpesaConfigurationError extends Error {
+  constructor(
+    message: string,
+    readonly status: number = 409,
+  ) {
+    super(message);
+    this.name = 'MpesaConfigurationError';
+  }
+}
+
 // Read each Safaricom response once and report safe transport diagnostics if
 // an upstream gateway returns HTML or another non-JSON body.
 async function readDarajaJson<T>(response: Response, operation: string): Promise<T> {
@@ -80,7 +90,6 @@ async function getAccessToken(cfg: ReturnType<typeof darajaConfig>) {
 
 mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
   try {
-    const cfg = await tenantDarajaConfig(req.tenant!.id);
     const phone = normalizePhone(req.body?.phoneNumber);
     const amount = Number(req.body?.amount);
     const branchId = req.body?.branchId;
@@ -145,6 +154,8 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     if (!Number.isSafeInteger(amount) || amount < 1) return res.status(400).json({ error: 'STK Push amount must be a whole KSh amount of at least 1.' });
     if (typeof branchId !== 'string') return res.status(400).json({ error: 'A branch is required.' });
 
+    const cfg = await tenantDarajaConfig(req.tenant!.id);
+
     const branch = await pool.query('SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true', [branchId, req.tenant!.id]);
     if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
 
@@ -201,6 +212,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     );
     return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
   } catch (error) {
+    if (error instanceof MpesaConfigurationError) {
+      return res.status(error.status).json({ error: error.message, code: 'MPESA_NOT_CONFIGURED' });
+    }
     console.error('[M-Pesa] STK Push initiation failed:', error);
     if (error instanceof DarajaResponseError) return res.status(502).json({ error: error.message });
     return res.status(500).json({ error: (error as Error).message || 'Unable to initiate M-Pesa payment.' });
@@ -259,7 +273,8 @@ mpesaRouter.get('/mpesa/intents/:checkoutRequestId', requireAuth, requireTenantC
     const result = await pool.query(
       `SELECT checkout_request_id, amount, phone_number, account_reference,
               status, result_code, result_description, mpesa_receipt_number,
-              transaction_date, created_at, updated_at
+              transaction_date, (callback_payload IS NOT NULL) AS has_callback,
+              created_at, updated_at
        FROM mpesa_payment_intents
        WHERE checkout_request_id = $1 AND tenant_id = $2
        LIMIT 1`,
@@ -282,13 +297,36 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
       return res.status(400).json({ error: 'checkoutRequestId is required.' });
     }
     const intentResult = await pool.query(
-      `SELECT checkout_request_id, status
+      `SELECT checkout_request_id, status, result_code, result_description,
+              mpesa_receipt_number, transaction_date,
+              (callback_payload IS NOT NULL) AS has_callback
        FROM mpesa_payment_intents
        WHERE checkout_request_id = $1 AND tenant_id = $2
        LIMIT 1`,
       [checkoutRequestId, req.tenant!.id]
     );
     if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    const intentRow = intentResult.rows[0];
+
+    // If the payment intent is already finalized (succeeded with callback, or failed/expired),
+    // return the persisted state and M-Pesa receipt code right away.
+    if (
+      (intentRow.status === 'succeeded' && intentRow.has_callback) ||
+      intentRow.status === 'failed' ||
+      intentRow.status === 'expired'
+    ) {
+      return res.json({
+        data: {
+          checkoutRequestId,
+          resultCode: intentRow.result_code,
+          resultDescription: intentRow.result_description || '',
+          status: intentRow.status,
+          mpesaReceiptNumber: intentRow.mpesa_receipt_number || null,
+          transactionDate: intentRow.transaction_date || null,
+          hasCallback: Boolean(intentRow.has_callback),
+        },
+      });
+    }
 
     const cfg = await tenantDarajaConfig(req.tenant!.id);
     const dateParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
@@ -306,33 +344,80 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
         CheckoutRequestID: checkoutRequestId,
       }),
     });
-    const query = await readDarajaJson<{ ResponseCode?: string; ResponseDescription?: string; ResultCode?: string | number; ResultDesc?: string; MerchantRequestID?: string; CheckoutRequestID?: string }>(response, 'STK Query');
+    const query = await readDarajaJson<{
+      ResponseCode?: string;
+      ResponseDescription?: string;
+      ResultCode?: string | number;
+      ResultDesc?: string;
+      MerchantRequestID?: string;
+      CheckoutRequestID?: string;
+      errorCode?: string;
+      errorMessage?: string;
+    }>(response, 'STK Query');
+
+    // Daraja returns errorCode 500.001.1001 while the user has not yet submitted their M-Pesa PIN.
+    if (!response.ok && (query.errorCode === '500.001.1001' || (query.errorMessage || '').toLowerCase().includes('being processed'))) {
+      return res.json({
+        data: {
+          checkoutRequestId,
+          resultCode: intentRow.result_code ?? null,
+          resultDescription: query.errorMessage || 'Waiting for customer to enter M-Pesa PIN...',
+          status: intentRow.status,
+          mpesaReceiptNumber: intentRow.mpesa_receipt_number || null,
+          transactionDate: intentRow.transaction_date || null,
+          hasCallback: Boolean(intentRow.has_callback),
+        },
+      });
+    }
+
     if (!response.ok || query.ResponseCode !== '0' || query.ResultCode === undefined) {
-      return res.status(502).json({ error: query.ResponseDescription || 'Daraja could not confirm the payment status.', data: query });
+      return res.status(502).json({ error: query.ResponseDescription || query.errorMessage || 'Daraja could not confirm the payment status.', data: query });
     }
 
     const resultCode = Number(query.ResultCode);
+    let latestRow = intentRow;
     if (Number.isFinite(resultCode)) {
-      await pool.query(
+      const updated = await pool.query(
         `UPDATE mpesa_payment_intents
          SET result_code = $2, result_description = $3,
              status = CASE WHEN $2 = 0 THEN 'succeeded' ELSE 'failed' END,
              updated_at = now()
          WHERE checkout_request_id = $1 AND tenant_id = $4
-           AND status IN ('pending','callback_received')`,
+           AND status IN ('pending','callback_received')
+         RETURNING status, result_code, result_description, mpesa_receipt_number,
+                   transaction_date, (callback_payload IS NOT NULL) AS has_callback`,
         [checkoutRequestId, resultCode, String(query.ResultDesc || ''), req.tenant!.id]
       );
+      if (updated.rowCount) {
+        latestRow = updated.rows[0];
+      } else {
+        const refreshed = await pool.query(
+          `SELECT status, result_code, result_description, mpesa_receipt_number,
+                  transaction_date, (callback_payload IS NOT NULL) AS has_callback
+           FROM mpesa_payment_intents
+           WHERE checkout_request_id = $1 AND tenant_id = $2
+           LIMIT 1`,
+          [checkoutRequestId, req.tenant!.id]
+        );
+        if (refreshed.rowCount) latestRow = refreshed.rows[0];
+      }
     }
     return res.json({
       data: {
         checkoutRequestId,
-        resultCode,
-        resultDescription: query.ResultDesc || query.ResponseDescription || '',
-        status: resultCode === 0 ? 'succeeded' : 'failed',
+        resultCode: latestRow.result_code ?? resultCode,
+        resultDescription: latestRow.result_description || query.ResultDesc || query.ResponseDescription || '',
+        status: latestRow.status || (resultCode === 0 ? 'succeeded' : 'failed'),
+        mpesaReceiptNumber: latestRow.mpesa_receipt_number || null,
+        transactionDate: latestRow.transaction_date || null,
+        hasCallback: Boolean(latestRow.has_callback),
         note: 'This confirms the payment intent only. It does not create a sale or deduct stock.',
       },
     });
   } catch (error) {
+    if (error instanceof MpesaConfigurationError) {
+      return res.status(error.status).json({ error: error.message, code: 'MPESA_NOT_CONFIGURED' });
+    }
     console.error('[M-Pesa] STK query failed:', error);
     if (error instanceof DarajaResponseError) return res.status(502).json({ error: error.message });
     return res.status(500).json({ error: 'Unable to query M-Pesa payment status.' });
@@ -444,7 +529,7 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
           ? { ...p, providerReference: receipt }
           : p),
         invoiceDiscount: checkout.invoiceDiscount || '0.00',
-        notes: checkout.notes || null,
+        notes: req.body?.notes !== undefined ? (typeof req.body.notes === 'string' ? req.body.notes.trim() || null : null) : checkout.notes || null,
         idempotencyKey: 'mpesa:' + checkoutRequestId,
       });
 
@@ -474,7 +559,12 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
 function mpesaEncryptionKey(): Buffer {
   const encoded = process.env.MPESA_CREDENTIAL_ENCRYPTION_KEY || '';
   const key = Buffer.from(encoded, 'base64');
-  if (key.length !== 32) throw new Error('MPESA_CREDENTIAL_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+  if (key.length !== 32) {
+    throw new MpesaConfigurationError(
+      'MPESA_CREDENTIAL_ENCRYPTION_KEY must be configured on the server as a base64-encoded 32-byte key.',
+      503
+    );
+  }
   return key;
 }
 
@@ -551,6 +641,9 @@ mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, req
     );
     return res.json({ data: saved.rows[0], message: 'Credentials encrypted and saved. Register the Safaricom C2B callback URLs before enabling payments.' });
   } catch (error) {
+    if (error instanceof MpesaConfigurationError) {
+      return res.status(error.status).json({ error: error.message, code: 'MPESA_NOT_CONFIGURED' });
+    }
     console.error('[M-Pesa] Business configuration save failed:', error);
     return res.status(500).json({ error: (error as Error).message || 'Unable to save Paybill configuration.' });
   }
@@ -568,6 +661,56 @@ mpesaRouter.get('/mpesa/business-config', requireAuth, requireTenantContext, req
   } catch (error) {
     console.error('[M-Pesa] Business configuration lookup failed:', error);
     return res.status(500).json({ error: 'Unable to load Paybill configuration.' });
+  }
+});
+
+mpesaRouter.get('/mpesa/pos-capabilities', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT business_shortcode, account_type, environment, passkey_encrypted, is_active
+       FROM mpesa_tenant_configs WHERE tenant_id = $1 LIMIT 1`,
+      [req.tenant!.id]
+    );
+    const config = result.rows[0];
+    const hasEncryptionKey = Buffer.from(process.env.MPESA_CREDENTIAL_ENCRYPTION_KEY || '', 'base64').length === 32;
+    const hasStkCallbackUrl = (process.env.DARAJA_CALLBACK_URL || '').startsWith('https://');
+    const platformSandboxEnvReady =
+      (process.env.DARAJA_ENVIRONMENT || 'sandbox').toLowerCase() === 'sandbox' &&
+      Boolean(process.env.DARAJA_CONSUMER_KEY?.trim()) &&
+      Boolean(process.env.DARAJA_CONSUMER_SECRET?.trim()) &&
+      Boolean(process.env.DARAJA_PASSKEY?.trim()) &&
+      hasStkCallbackUrl;
+
+    let stkMissingReason: string | null = null;
+    if (!config) {
+      if (!platformSandboxEnvReady) {
+        stkMissingReason = 'This business has not configured its own Daraja credentials. Connect your Paybill or Till in Settings → M-Pesa Paybill / Till Integration.';
+      }
+    } else if (!config.passkey_encrypted) {
+      stkMissingReason = 'This business has not configured its Lipa Na M-Pesa passkey for STK Push in Settings.';
+    } else if (!hasEncryptionKey) {
+      stkMissingReason = 'Server M-Pesa encryption key (MPESA_CREDENTIAL_ENCRYPTION_KEY) is not configured.';
+    } else if (!hasStkCallbackUrl) {
+      stkMissingReason = 'Server STK Push callback URL (DARAJA_CALLBACK_URL) is not configured.';
+    }
+
+    const stkPushConfigured = config
+      ? Boolean(config.passkey_encrypted && hasEncryptionKey && hasStkCallbackUrl)
+      : platformSandboxEnvReady;
+
+    return res.json({
+      data: {
+        stkPushConfigured,
+        paybillC2bActive: Boolean(config && config.is_active),
+        shortcode: config?.business_shortcode || (platformSandboxEnvReady ? process.env.DARAJA_SHORTCODE || '174379' : null),
+        accountType: config?.account_type || (platformSandboxEnvReady ? 'paybill' : null),
+        environment: config?.environment || (platformSandboxEnvReady ? 'sandbox' : null),
+        stkMissingReason,
+      },
+    });
+  } catch (error) {
+    console.error('[M-Pesa] POS capabilities check failed:', error);
+    return res.status(500).json({ error: 'Unable to check M-Pesa payment capabilities.' });
   }
 });
 
@@ -727,6 +870,9 @@ mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requi
     );
     return res.json({ data: { status: 'registered', shortcode: config.business_shortcode, environment: config.environment }, message: 'Safaricom accepted the C2B callback registration.' });
   } catch (error) {
+    if (error instanceof MpesaConfigurationError) {
+      return res.status(error.status).json({ error: error.message, code: 'MPESA_NOT_CONFIGURED' });
+    }
     console.error('[M-Pesa] C2B URL registration failed:', error);
     return res.status(500).json({ error: (error as Error).message || 'Unable to register C2B callbacks.' });
   }
@@ -759,11 +905,33 @@ async function tenantDarajaConfig(tenantId: string) {
   // STK Push is enabled by a saved tenant Daraja configuration. C2B callback
   // activation is tracked separately by is_active after Safaricom URL registration.
   if (!config) {
-    throw new Error('This business has not configured its own Daraja credentials.');
+    const canFallbackSandbox =
+      (process.env.DARAJA_ENVIRONMENT || 'sandbox').toLowerCase() === 'sandbox' &&
+      Boolean(process.env.DARAJA_CONSUMER_KEY?.trim()) &&
+      Boolean(process.env.DARAJA_CONSUMER_SECRET?.trim()) &&
+      Boolean(process.env.DARAJA_PASSKEY?.trim()) &&
+      (process.env.DARAJA_CALLBACK_URL || '').startsWith('https://');
+    if (canFallbackSandbox) {
+      return {
+        ...darajaConfig(),
+        transactionType: 'CustomerPayBillOnline',
+      };
+    }
+    throw new MpesaConfigurationError(
+      'This business has not configured its own Daraja credentials. Connect your Paybill or Till in Settings → M-Pesa Paybill / Till Integration.',
+      409
+    );
   }
-  if (!config.passkey_encrypted) throw new Error('This business has not configured its STK Push passkey.');
+  if (!config.passkey_encrypted) {
+    throw new MpesaConfigurationError(
+      'This business has not configured its STK Push passkey. Add your Lipa Na M-Pesa passkey in Settings → M-Pesa Paybill / Till Integration.',
+      409
+    );
+  }
   const callbackUrl = process.env.DARAJA_CALLBACK_URL || '';
-  if (!callbackUrl.startsWith('https://')) throw new Error('DARAJA_CALLBACK_URL must be a public HTTPS URL.');
+  if (!callbackUrl.startsWith('https://')) {
+    throw new MpesaConfigurationError('DARAJA_CALLBACK_URL must be configured on the server as a public HTTPS URL.', 503);
+  }
   return {
     base: tenantDarajaBase(config.environment),
     shortcode: config.business_shortcode,

@@ -199,6 +199,78 @@ export async function ensureSchemaUpgrades(): Promise<void> {
       await pool.query(
         'ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "allow_decimal_quantity" boolean DEFAULT true NOT NULL;'
       );
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+          branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+          created_by integer REFERENCES users(id) ON DELETE SET NULL,
+          phone_number text NOT NULL,
+          amount numeric(18,2) NOT NULL CHECK (amount > 0),
+          account_reference text NOT NULL,
+          checkout_request_id text UNIQUE,
+          merchant_request_id text,
+          result_code integer,
+          result_description text,
+          mpesa_receipt_number text,
+          transaction_date text,
+          callback_payload jsonb,
+          checkout_payload jsonb,
+          sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
+          status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','callback_received','succeeded','failed','expired')),
+          callback_token_hash text,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS mpesa_intents_tenant_created_idx ON mpesa_payment_intents(tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS mpesa_intents_status_idx ON mpesa_payment_intents(status, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS mpesa_intents_sale_id_unique_idx ON mpesa_payment_intents(sale_id) WHERE sale_id IS NOT NULL;
+        ALTER TABLE mpesa_payment_intents ADD COLUMN IF NOT EXISTS callback_token_hash text;
+
+        CREATE TABLE IF NOT EXISTS mpesa_tenant_configs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE RESTRICT,
+          business_shortcode text NOT NULL UNIQUE,
+          account_type text NOT NULL DEFAULT 'paybill' CHECK (account_type IN ('paybill','till')),
+          environment text NOT NULL DEFAULT 'production' CHECK (environment IN ('sandbox','production')),
+          consumer_key_encrypted text NOT NULL,
+          consumer_secret_encrypted text NOT NULL,
+          passkey_encrypted text,
+          transaction_type text NOT NULL DEFAULT 'CustomerPayBillOnline',
+          c2b_registered_at timestamptz,
+          c2b_registration_status text NOT NULL DEFAULT 'not_registered'
+            CHECK (c2b_registration_status IN ('not_registered','pending','registered','failed')),
+          is_active boolean NOT NULL DEFAULT false,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS mpesa_incoming_transactions (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+          branch_id uuid REFERENCES branches(id) ON DELETE RESTRICT,
+          source text NOT NULL CHECK (source IN ('c2b_paybill','c2b_till')),
+          receipt_number text NOT NULL,
+          business_shortcode text NOT NULL,
+          amount numeric(18,2) NOT NULL CHECK (amount > 0),
+          phone_number text,
+          account_reference text,
+          transaction_time timestamptz,
+          raw_payload jsonb NOT NULL,
+          status text NOT NULL DEFAULT 'available'
+            CHECK (status IN ('available','reserved','used','reversed','review')),
+          reserved_by integer REFERENCES users(id) ON DELETE SET NULL,
+          reserved_at timestamptz,
+          sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
+          allocation_key text,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          CONSTRAINT mpesa_incoming_receipt_unique UNIQUE (receipt_number)
+        );
+        CREATE INDEX IF NOT EXISTS mpesa_incoming_tenant_status_time_idx ON mpesa_incoming_transactions(tenant_id, status, transaction_time DESC);
+        CREATE INDEX IF NOT EXISTS mpesa_incoming_tenant_branch_idx ON mpesa_incoming_transactions(tenant_id, branch_id, transaction_time DESC);
+        CREATE INDEX IF NOT EXISTS mpesa_incoming_account_reference_idx ON mpesa_incoming_transactions(tenant_id, account_reference);
+      `);
       global._schemaUpgradesDone = true;
     })().catch((err) => {
       global._schemaUpgradesPromise = undefined;
