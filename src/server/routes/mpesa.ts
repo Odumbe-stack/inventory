@@ -85,6 +85,16 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     const timestamp = part('year') + part('month') + part('day') + part('hour') + part('minute') + part('second');
     const password = Buffer.from(cfg.shortcode + cfg.passkey + timestamp).toString('base64');
     const token = await getAccessToken(cfg);
+    // Persist the intent before sending the request so a very fast Safaricom callback
+    // can already be authenticated and recorded.
+    const intentInsert = await pool.query(
+      `INSERT INTO mpesa_payment_intents
+        (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_payload, callback_token_hash, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending')
+       RETURNING id`,
+      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, checkout ? JSON.stringify(checkout) : null, callbackTokenHash]
+    );
+    const intentId = intentInsert.rows[0].id;
     const response = await fetch(cfg.base + '/mpesa/stkpush/v1/processrequest', {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -104,12 +114,18 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     });
     const result = await response.json() as { ResponseCode?: string; ResponseDescription?: string; CustomerMessage?: string; CheckoutRequestID?: string; MerchantRequestID?: string };
     if (!response.ok || result.ResponseCode !== '0' || !result.CheckoutRequestID) {
+      await pool.query(
+        `UPDATE mpesa_payment_intents SET status = 'failed', result_description = $2, updated_at = now() WHERE id = $1`,
+        [intentId, result.ResponseDescription || 'Daraja did not accept the STK Push request.']
+      );
       return res.status(502).json({ error: result.ResponseDescription || 'Daraja did not accept the STK Push request.' });
     }
     await pool.query(
-      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, checkout_payload, callback_token_hash, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending')`,
-      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null, checkout ? JSON.stringify(checkout) : null, callbackTokenHash]
+      `UPDATE mpesa_payment_intents
+       SET checkout_request_id = COALESCE(checkout_request_id, $2),
+           merchant_request_id = $3, updated_at = now()
+       WHERE id = $1 AND (checkout_request_id IS NULL OR checkout_request_id = $2)`,
+      [intentId, result.CheckoutRequestID, result.MerchantRequestID || null]
     );
     return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
   } catch (error) {
@@ -118,8 +134,7 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
   }
 });
 
-// Safaricom callback: record the callback for reconciliation. It deliberately does
-// not complete a sale or mark a payment as settled in this first safe integration stage.
+// Safaricom callback: authenticate and record the callback for guarded reconciliation.
 mpesaRouter.post('/mpesa/callback', async (req, res) => {
   try {
     const callback = req.body?.Body?.stkCallback;
@@ -128,14 +143,16 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     if (typeof checkoutId !== 'string' || !/^[a-f0-9]{64}$/i.test(suppliedToken)) {
       return res.status(403).json({ ResultCode: 1, ResultDesc: 'Invalid callback authentication.' });
     }
-    const tokenResult = await pool.query(
-      'SELECT callback_token_hash FROM mpesa_payment_intents WHERE checkout_request_id = $1 LIMIT 1',
-      [checkoutId]
-    );
-    const expectedHash = tokenResult.rows[0]?.callback_token_hash;
     const suppliedHash = createHash('sha256').update(suppliedToken).digest();
+    const tokenResult = await pool.query(
+      'SELECT id, checkout_request_id, callback_token_hash FROM mpesa_payment_intents WHERE callback_token_hash = $1 LIMIT 1',
+      [suppliedHash.toString('hex')]
+    );
+    const callbackIntent = tokenResult.rows[0];
+    const expectedHash = callbackIntent?.callback_token_hash;
     const expectedBuffer = typeof expectedHash === 'string' ? Buffer.from(expectedHash, 'hex') : Buffer.alloc(0);
-    if (expectedBuffer.length !== suppliedHash.length || !timingSafeEqual(expectedBuffer, suppliedHash)) {
+    if (!callbackIntent || (callbackIntent.checkout_request_id && callbackIntent.checkout_request_id !== checkoutId) ||
+        expectedBuffer.length !== suppliedHash.length || !timingSafeEqual(expectedBuffer, suppliedHash)) {
       return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback authentication failed.' });
     }
     const resultCode = Number(callback.ResultCode);
@@ -149,8 +166,9 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
            transaction_date = $5, callback_payload = $6,
            status = CASE WHEN status = 'succeeded' THEN 'succeeded' WHEN $2 = 0 THEN 'callback_received' ELSE 'failed' END,
            updated_at = now()
-       WHERE checkout_request_id = $1 AND status IN ('pending','callback_received','succeeded')`,
-      [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body]
+       WHERE id = $7 AND (checkout_request_id IS NULL OR checkout_request_id = $1)
+         AND status IN ('pending','callback_received','succeeded')`,
+      [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body, callbackIntent.id]
     );
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
   } catch (error) {
