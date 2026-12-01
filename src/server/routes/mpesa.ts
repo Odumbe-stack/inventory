@@ -111,9 +111,9 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
       `UPDATE mpesa_payment_intents
        SET result_code = $2, result_description = $3, mpesa_receipt_number = $4,
            transaction_date = $5, callback_payload = $6,
-           status = CASE WHEN $2 = 0 THEN 'callback_received' ELSE 'failed' END,
+           status = CASE WHEN status = 'succeeded' THEN 'succeeded' WHEN $2 = 0 THEN 'callback_received' ELSE 'failed' END,
            updated_at = now()
-       WHERE checkout_request_id = $1 AND status = 'pending'`,
+       WHERE checkout_request_id = $1 AND status IN ('pending','callback_received','succeeded')`,
       [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body]
     );
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
