@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
-import { branches, payments, saleItems, sales } from '../../db/schema.ts';
+import { auditLogs, branches, payments, saleItems, sales } from '../../db/schema.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
@@ -247,7 +247,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     );
     if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
 
-    const cfg = darajaConfig();
+    const cfg = await tenantDarajaConfig(req.tenant!.id);
     const dateParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
     const part = (type: string) => dateParts.find((entry) => entry.type === type)?.value || '';
     const timestamp = part('year') + part('month') + part('day') + part('hour') + part('minute') + part('second');
@@ -824,7 +824,7 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
       const updatedRows = (updated as unknown as { rowCount?: number }).rowCount;
       if (updatedRows === 0) throw new Error('INCOMING_PAYMENT_ALREADY_USED');
 
-      await tx.insert((await import('../../db/schema.ts')).auditLogs).values({
+      await tx.insert(auditLogs).values({
         tenantId: req.tenant!.id,
         branchId: branch.id,
         actorUserId: req.dbUser!.id,
