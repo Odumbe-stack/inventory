@@ -482,25 +482,87 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ data: Sale }>('/sales', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idempotencyKey },
-        body: JSON.stringify({
-          branchId: activeBranchId,
-          customerId: selectedCustomerId || null,
-          invoiceDiscount: canDiscount ? Number(invoiceDiscount || 0).toFixed(2) : '0.00',
-          notes: notes.trim() || null,
-          items: cartSummary.computedLines.map((l) => ({
-            productId: l.product.id,
-            unitId: l.unitId,
-            quantity: Number(l.quantity || 0).toFixed(2),
-            unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
-            savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
-            discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
-          })),
-          payments: activePayments,
-        }),
-      });
+      const checkoutPayload = {
+        branchId: activeBranchId,
+        customerId: selectedCustomerId || null,
+        invoiceDiscount: canDiscount ? Number(invoiceDiscount || 0).toFixed(2) : '0.00',
+        notes: notes.trim() || null,
+        items: cartSummary.computedLines.map((l) => ({
+          productId: l.product.id,
+          unitId: l.unitId,
+          quantity: Number(l.quantity || 0).toFixed(2),
+          unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
+          savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
+          discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
+        })),
+        payments: activePayments,
+      };
+
+      const mpesaPayment = activePayments.find((payment) => payment.method === 'mpesa');
+      let res: { data: Sale };
+      if (mpesaPayment) {
+        const phoneNumber = payments.find((payment) => payment.method === 'mpesa' && Number(payment.amount) > 0)?.providerReference.trim();
+        const mpesaAmount = Number(mpesaPayment.amount);
+        if (!phoneNumber) throw new Error('Enter the Safaricom phone number to receive the STK Push.');
+        if (!Number.isSafeInteger(mpesaAmount) || mpesaAmount < 1) {
+          throw new Error('M-Pesa STK Push requires a whole KSh amount. Adjust the M-Pesa payment amount.');
+        }
+
+        const stk = await apiFetch<{ checkoutRequestId: string; customerMessage?: string }>('/mpesa/stk-push', {
+          method: 'POST',
+          body: JSON.stringify({
+            branchId: activeBranchId,
+            phoneNumber,
+            amount: mpesaAmount,
+            checkout: checkoutPayload,
+          }),
+        });
+        showToast(stk.customerMessage || 'STK Push sent. Ask the customer to enter their M-Pesa PIN.');
+
+        const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+        let finalized: { data: Sale } | null = null;
+        for (let attempt = 0; attempt < 24; attempt += 1) {
+          await wait(5000);
+          try {
+            await apiFetch('/mpesa/stk-query', {
+              method: 'POST',
+              body: JSON.stringify({ checkoutRequestId: stk.checkoutRequestId }),
+            });
+          } catch {
+            // A pending Daraja request can temporarily return a non-success query response.
+          }
+
+          const status = await apiFetch<{ data: { status: string; result_description?: string } }>(
+            `/mpesa/intents/${encodeURIComponent(stk.checkoutRequestId)}`
+          );
+          if (status.data.status === 'failed' || status.data.status === 'expired') {
+            throw new Error(status.data.result_description || 'M-Pesa payment was not completed.');
+          }
+          if (status.data.status === 'succeeded') {
+            try {
+              finalized = await apiFetch<{ data: Sale }>('/mpesa/complete-sale', {
+                method: 'POST',
+                body: JSON.stringify({ checkoutRequestId: stk.checkoutRequestId }),
+              });
+              break;
+            } catch (error) {
+              const message = (error as Error)?.message || '';
+              if (!message.toLowerCase().includes('callback')) throw error;
+              // Wait for Safaricom's callback metadata before posting inventory and sale.
+            }
+          }
+        }
+        if (!finalized) {
+          throw new Error('Payment is not yet fully confirmed. Check Recent M-Pesa / payment status before retrying; do not take another payment.');
+        }
+        res = finalized;
+      } else {
+        res = await apiFetch<{ data: Sale }>('/sales', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify(checkoutPayload),
+        });
+      }
 
       setCheckoutModal({ open: false, mode: 'cash' });
       setCompletedSale(res.data);
