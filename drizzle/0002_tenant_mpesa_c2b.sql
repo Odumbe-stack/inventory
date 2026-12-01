@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS mpesa_incoming_transactions (
   reserved_by integer REFERENCES users(id) ON DELETE SET NULL,
   reserved_at timestamptz,
   sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
+  allocation_key text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT mpesa_incoming_receipt_unique UNIQUE (receipt_number)
