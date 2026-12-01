@@ -34,3 +34,19 @@ export function validatePaybillPaymentLine(
 
   return line;
 }
+
+export function validatePaybillChangeCoverage(
+  payments: PaybillPaymentLine[],
+  changeAmount: string | number,
+): void {
+  const cashTenderCents = payments
+    .filter((payment) => payment.method === 'cash')
+    .reduce((total, payment) => {
+      const cents = parsePositiveCents(payment.amount);
+      return total + (cents ?? 0);
+    }, 0);
+  const changeCents = parsePositiveCents(changeAmount) ?? 0;
+  if (changeCents > cashTenderCents) {
+    throw new Error('PAYBILL_OVERPAYMENT_NO_CASH_CHANGE');
+  }
+}
