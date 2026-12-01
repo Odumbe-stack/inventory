@@ -517,6 +517,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
           method: 'POST',
           body: JSON.stringify({
             incomingTransactionId: selectedIncomingPayment.id,
+            allocationKey: idempotencyKey,
             checkout: checkoutPayload,
           }),
         });
