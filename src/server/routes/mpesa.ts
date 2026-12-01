@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
 import { auditLogs, branches, payments, saleItems, sales } from '../../db/schema.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
+import { validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
@@ -750,13 +751,7 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
         !Number.isFinite(Number(p.amount)) || Number(p.amount) <= 0)) {
       return res.status(400).json({ error: 'Checkout contains an invalid payment line.' });
     }
-    const mpesaLines = checkout.payments.filter((p: any) => p.method === 'mpesa');
-    if (mpesaLines.length !== 1) {
-      return res.status(400).json({ error: 'A Paybill receipt must be allocated to exactly one M-Pesa payment line.' });
-    }
-    if (checkout.payments.some((p: any) => p.method === 'mpesa' && p.providerReference && p.providerReference.trim())) {
-      return res.status(400).json({ error: 'Do not enter a receipt manually. Select it from confirmed incoming transactions.' });
-    }
+
     const branchResult = await pool.query(
       'SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true LIMIT 1',
       [checkout.branchId, req.tenant!.id]
@@ -794,12 +789,7 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
       }
       if (incoming.status !== 'available') throw new Error('INCOMING_PAYMENT_ALREADY_USED');
 
-      const selectedAmountCents = Math.round(Number(incoming.amount) * 100);
-      const tenderAmountCents = Math.round(Number(mpesaLines[0].amount) * 100);
-      if (!Number.isSafeInteger(selectedAmountCents) || selectedAmountCents <= 0 ||
-          !Number.isSafeInteger(tenderAmountCents) || tenderAmountCents !== selectedAmountCents) {
-        throw new Error('PAYBILL_AMOUNT_MISMATCH');
-      }
+      validatePaybillPaymentLine(checkout.payments, incoming.amount);
 
       const [branch] = await tx.select().from(branches)
         .where(and(eq(branches.id, checkout.branchId), eq(branches.tenantId, req.tenant!.id)));
@@ -851,6 +841,8 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
     if (message === 'INCOMING_PAYMENT_NOT_FOUND') return res.status(404).json({ error: 'Confirmed M-Pesa receipt not found for this business.' });
     if (message === 'INCOMING_PAYMENT_ALREADY_USED') return res.status(409).json({ error: 'This M-Pesa receipt has already been allocated to a sale.' });
     if (message === 'PAYBILL_AMOUNT_MISMATCH') return res.status(409).json({ error: 'The selected receipt amount must exactly match the M-Pesa payment line.' });
+    if (message === 'PAYBILL_REQUIRES_ONE_MPESA_LINE') return res.status(400).json({ error: 'A Paybill receipt must be allocated to exactly one M-Pesa payment line.' });
+    if (message === 'PAYBILL_MANUAL_REFERENCE_NOT_ALLOWED') return res.status(400).json({ error: 'Select a confirmed Paybill receipt instead of entering a manual M-Pesa reference.' });
     if (message === 'BRANCH_NOT_FOUND') return res.status(404).json({ error: 'Selected branch was not found.' });
     if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open a cash register before completing this sale.' });
     if (message === 'UNDERPAID') return res.status(409).json({ error: 'Payment lines do not cover the sale total.' });
