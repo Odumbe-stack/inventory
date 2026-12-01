@@ -325,6 +325,15 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     if (mpesaLines.length !== 1 || Math.round(Number(mpesaLines[0].amount) * 100) !== Math.round(Number(intent.amount) * 100)) {
       return res.status(409).json({ error: 'Saved checkout payment details do not match the confirmed M-Pesa amount.' });
     }
+    const hasDiscount = Number(checkout.invoiceDiscount || 0) > 0 ||
+      checkout.items.some((item: any) => Number(item?.discount || 0) > 0);
+    if (hasDiscount && !req.permissions!.includes('pos:discount')) {
+      return res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
+    }
+    if (checkout.payments.some((payment: any) => payment.method === 'credit') &&
+        !req.permissions!.includes('customers:credit')) {
+      return res.status(403).json({ error: 'Your role does not have permission to authorize credit sales.' });
+    }
 
     const [branch] = await db.select().from(branches)
       .where(and(eq(branches.id, intent.branch_id), eq(branches.tenantId, req.tenant!.id)));
