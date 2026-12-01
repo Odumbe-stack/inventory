@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
 import { branches, sales } from '../../db/schema.ts';
@@ -73,6 +74,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
 
     const accountReference = 'HIMS-' + Date.now().toString(36).toUpperCase();
+    const callbackToken = randomBytes(32).toString('hex');
+    const callbackTokenHash = createHash('sha256').update(callbackToken).digest('hex');
+    const callbackUrl = cfg.callbackUrl + (cfg.callbackUrl.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(callbackToken);
     const dateParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
     const part = (type: string) => dateParts.find((entry) => entry.type === type)?.value || '';
     const timestamp = part('year') + part('month') + part('day') + part('hour') + part('minute') + part('second');
@@ -90,7 +94,7 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
         PartyA: phone,
         PartyB: cfg.shortcode,
         PhoneNumber: phone,
-        CallBackURL: cfg.callbackUrl,
+        CallBackURL: callbackUrl,
         AccountReference: accountReference,
         TransactionDesc: 'HIMS POS payment',
       }),
@@ -100,9 +104,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
       return res.status(502).json({ error: result.ResponseDescription || 'Daraja did not accept the STK Push request.' });
     }
     await pool.query(
-      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, checkout_payload, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending')`,
-      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null, checkout ? JSON.stringify(checkout) : null]
+      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, checkout_payload, callback_token_hash, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending')`,
+      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null, checkout ? JSON.stringify(checkout) : null, callbackTokenHash]
     );
     return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
   } catch (error) {
@@ -117,7 +121,20 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
   try {
     const callback = req.body?.Body?.stkCallback;
     const checkoutId = callback?.CheckoutRequestID;
-    if (typeof checkoutId !== 'string') return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
+    const suppliedToken = typeof req.query.token === 'string' ? req.query.token : '';
+    if (typeof checkoutId !== 'string' || !/^[a-f0-9]{64}$/i.test(suppliedToken)) {
+      return res.status(403).json({ ResultCode: 1, ResultDesc: 'Invalid callback authentication.' });
+    }
+    const tokenResult = await pool.query(
+      'SELECT callback_token_hash FROM mpesa_payment_intents WHERE checkout_request_id = $1 LIMIT 1',
+      [checkoutId]
+    );
+    const expectedHash = tokenResult.rows[0]?.callback_token_hash;
+    const suppliedHash = createHash('sha256').update(suppliedToken).digest();
+    const expectedBuffer = typeof expectedHash === 'string' ? Buffer.from(expectedHash, 'hex') : Buffer.alloc(0);
+    if (expectedBuffer.length !== suppliedHash.length || !timingSafeEqual(expectedBuffer, suppliedHash)) {
+      return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback authentication failed.' });
+    }
     const resultCode = Number(callback.ResultCode);
     const items = callback.CallbackMetadata?.Item || [];
     const getItem = (name: string) => items.find((item: { Name?: string }) => item.Name === name)?.Value;
