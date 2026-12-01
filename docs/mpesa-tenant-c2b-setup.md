@@ -44,6 +44,8 @@ The application must not automatically register a live shortcode during tenant s
 
 ## Current implementation boundary
 
-The backend foundation includes encrypted tenant configuration, tenant-specific STK Push/Query credentials, shared C2B confirmation and validation handlers, callback token checking, shortcode-to-tenant mapping, duplicate receipt protection, and a tenant-scoped incoming transaction feed.
+The backend and POS workflow now include encrypted tenant configuration, tenant-specific STK Push/Query credentials, shared C2B confirmation and validation handlers, callback token checking, shortcode-to-tenant mapping, duplicate receipt protection, and a tenant-scoped incoming transaction feed.
 
-The POS receipt-selection UI, atomic receipt-to-sale allocation endpoint, end-to-end integration tests, migration execution, and real Production onboarding remain separate steps. Do not treat the incoming transaction feed as permission to create a sale until the allocation endpoint is implemented and tested.
+Cashiers can open the receipt picker during checkout, select an available confirmed Paybill receipt, and apply it as an M-Pesa payment line. The server locks the incoming receipt row, checks tenant ownership and exact amount, creates the sale through the shared sale engine, and marks the receipt used in the same database transaction. The request also carries a checkout idempotency key so a retried request cannot create a second sale. The standard POS sale endpoint rejects manually typed M-Pesa references; M-Pesa sales must go through the confirmed STK Push or Paybill allocation paths.
+
+Still outstanding before Production: automated integration/concurrency tests, review of the migration against the target database, migration execution, configuration of platform callback secrets and URLs, Safaricom approval and live callback registration, and a controlled live reconciliation test.
