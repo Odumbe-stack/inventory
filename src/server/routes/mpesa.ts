@@ -37,12 +37,41 @@ function darajaConfig() {
   };
 }
 
+class DarajaResponseError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly contentType: string,
+    readonly operation: string,
+  ) {
+    super(message);
+    this.name = 'DarajaResponseError';
+  }
+}
+
+// Read each Safaricom response once and report safe transport diagnostics if
+// an upstream gateway returns HTML or another non-JSON body.
+async function readDarajaJson<T>(response: Response, operation: string): Promise<T> {
+  const contentType = response.headers.get('content-type') || 'unknown';
+  const body = await response.text();
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new DarajaResponseError(
+      `Daraja ${operation} returned a non-JSON response (HTTP ${response.status}, content-type ${contentType}).`,
+      response.status,
+      contentType,
+      operation,
+    );
+  }
+}
+
 async function getAccessToken(cfg: ReturnType<typeof darajaConfig>) {
   const credentials = Buffer.from(cfg.key + ':' + cfg.secret).toString('base64');
   const response = await fetch(cfg.base + '/oauth/v1/generate?grant_type=client_credentials', {
     headers: { Authorization: 'Basic ' + credentials },
   });
-  const data = await response.json() as { access_token?: string; errorMessage?: string };
+  const data = await readDarajaJson<{ access_token?: string; errorMessage?: string }>(response, 'OAuth');
   if (!response.ok || !data.access_token) throw new Error(data.errorMessage || 'Daraja OAuth request failed.');
   return data.access_token;
 }
@@ -112,7 +141,7 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
         TransactionDesc: 'HIMS POS payment',
       }),
     });
-    const result = await response.json() as { ResponseCode?: string; ResponseDescription?: string; CustomerMessage?: string; CheckoutRequestID?: string; MerchantRequestID?: string };
+    const result = await readDarajaJson<{ ResponseCode?: string; ResponseDescription?: string; CustomerMessage?: string; CheckoutRequestID?: string; MerchantRequestID?: string }>(response, 'STK Push');
     if (!response.ok || result.ResponseCode !== '0' || !result.CheckoutRequestID) {
       await pool.query(
         `UPDATE mpesa_payment_intents SET status = 'failed', result_description = $2, updated_at = now() WHERE id = $1`,
@@ -130,6 +159,7 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
   } catch (error) {
     console.error('[M-Pesa] STK Push initiation failed:', error);
+    if (error instanceof DarajaResponseError) return res.status(502).json({ error: error.message });
     return res.status(500).json({ error: (error as Error).message || 'Unable to initiate M-Pesa payment.' });
   }
 });
@@ -233,7 +263,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
         CheckoutRequestID: checkoutRequestId,
       }),
     });
-    const query = await response.json() as { ResponseCode?: string; ResponseDescription?: string; ResultCode?: string | number; ResultDesc?: string; MerchantRequestID?: string; CheckoutRequestID?: string };
+    const query = await readDarajaJson<{ ResponseCode?: string; ResponseDescription?: string; ResultCode?: string | number; ResultDesc?: string; MerchantRequestID?: string; CheckoutRequestID?: string }>(response, 'STK Query');
     if (!response.ok || query.ResponseCode !== '0' || query.ResultCode === undefined) {
       return res.status(502).json({ error: query.ResponseDescription || 'Daraja could not confirm the payment status.', data: query });
     }
@@ -261,6 +291,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     });
   } catch (error) {
     console.error('[M-Pesa] STK query failed:', error);
+    if (error instanceof DarajaResponseError) return res.status(502).json({ error: error.message });
     return res.status(500).json({ error: 'Unable to query M-Pesa payment status.' });
   }
 });
