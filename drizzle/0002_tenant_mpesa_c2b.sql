@@ -48,3 +48,8 @@ CREATE INDEX IF NOT EXISTS mpesa_incoming_tenant_branch_idx
   ON mpesa_incoming_transactions(tenant_id, branch_id, transaction_time DESC);
 CREATE INDEX IF NOT EXISTS mpesa_incoming_account_reference_idx
   ON mpesa_incoming_transactions(tenant_id, account_reference);
+
+-- Keep these tables inaccessible through the Supabase Data API by default.
+-- The Node/Drizzle backend accesses them using its server-side database role.
+ALTER TABLE mpesa_tenant_configs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mpesa_incoming_transactions ENABLE ROW LEVEL SECURITY;
