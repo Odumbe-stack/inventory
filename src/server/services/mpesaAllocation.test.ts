@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validatePaybillPaymentLine } from './mpesaAllocation.ts';
+import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from './mpesaAllocation.ts';
 
 test('accepts one M-Pesa line that exactly matches the confirmed receipt', () => {
   const result = validatePaybillPaymentLine([
@@ -71,4 +71,30 @@ test('rejects amounts outside safe integer-cent range', () => {
     () => validatePaybillPaymentLine([{ method: 'mpesa', amount: '90071992547409.92' }], '90071992547409.92'),
     { message: 'PAYBILL_AMOUNT_MISMATCH' },
   );
+});
+
+test('allows overpayment only when cash tender can cover the change', () => {
+  assert.doesNotThrow(() => validatePaybillChangeCoverage([
+    { method: 'mpesa', amount: '1500.00' },
+    { method: 'cash', amount: '500.00' },
+  ], '400.00'));
+  assert.throws(
+    () => validatePaybillChangeCoverage([
+      { method: 'mpesa', amount: '1500.00' },
+      { method: 'cash', amount: '500.00' },
+    ], '600.00'),
+    { message: 'PAYBILL_OVERPAYMENT_NO_CASH_CHANGE' },
+  );
+});
+
+test('rejects Paybill overpayment when there is no cash tender for change', () => {
+  assert.throws(
+    () => validatePaybillChangeCoverage([
+      { method: 'mpesa', amount: '1500.00' },
+    ], '500.00'),
+    { message: 'PAYBILL_OVERPAYMENT_NO_CASH_CHANGE' },
+  );
+  assert.doesNotThrow(() => validatePaybillChangeCoverage([
+    { method: 'mpesa', amount: '1000.00' },
+  ], '0.00'));
 });
