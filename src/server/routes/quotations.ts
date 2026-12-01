@@ -13,7 +13,7 @@ import {
   unitsOfMeasure,
   users,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 import { executeSaleInTransaction, getTenantInitials } from '../services/saleExecution.ts';
 
@@ -65,6 +65,9 @@ async function prepareQuotationLines(
       .from(products)
       .where(and(eq(products.id, rawItem.productId), eq(products.tenantId, tenant.id)));
     if (!prod || prod.isArchived) throw new Error('PRODUCT_UNAVAILABLE');
+    if (!prod.allowDecimalQuantity && !isWholeMilli(qtyMilli)) {
+      throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+    }
 
     const [prodUnit] = await db
       .select()
@@ -77,6 +80,10 @@ async function prepareQuotationLines(
         )
       );
     if (!prodUnit) throw new Error('INVALID_UNIT');
+    const baseQtyMilli = multiplyQtyByFactor(qtyMilli, toMilli(prodUnit.baseFactor));
+    if (!prod.allowDecimalQuantity && !isWholeMilli(baseQtyMilli)) {
+      throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+    }
 
     const [uom] = await db
       .select()
@@ -366,6 +373,11 @@ quotationsRouter.post(
       if (msg === 'DISCOUNT_FORBIDDEN' || msg === 'PRICE_OVERRIDE_FORBIDDEN') {
         return res.status(403).json({ error: 'Your role does not have permission to modify prices or discounts.' });
       }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
+        });
+      }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {
         return res.status(422).json({ error: 'Invalid product, unit, or quantity in quotation.' });
       }
@@ -545,6 +557,11 @@ quotationsRouter.patch(
       }
       if (msg === 'DISCOUNT_FORBIDDEN' || msg === 'PRICE_OVERRIDE_FORBIDDEN') {
         return res.status(403).json({ error: 'Your role does not have permission to modify prices or discounts.' });
+      }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
+        });
       }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {
         return res.status(422).json({ error: 'Invalid product, unit, or quantity in quotation.' });
@@ -744,6 +761,11 @@ quotationsRouter.post(
       if (msg.startsWith('MISSING_PRICE:')) {
         return res.status(422).json({
           error: `Add a selling price for "${msg.split(':')[1]}" before finalizing this quotation.`,
+        });
+      }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
         });
       }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {

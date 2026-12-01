@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Modal } from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
-import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
+import { formatDateTime, formatMoney, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { fetchProductImageViaAi, uploadProductImage } from '../utils/imageUpload';
 import { downloadQuotationPdf, printElementById } from '../utils/printReceipt';
 import type { CashierShift, Category, Customer, NextShiftFloatInfo, Product, Sale, UnitOfMeasure } from '../types/hims';
@@ -720,6 +720,7 @@ export function QuickProductModal({
   const [purchaseCost, setPurchaseCost] = useState('0');
   const [sellingPrice, setSellingPrice] = useState('');
   const [openingQty, setOpeningQty] = useState('10');
+  const [allowDecimalQuantity, setAllowDecimalQuantity] = useState(true);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [fetchingAiImage, setFetchingAiImage] = useState(false);
@@ -774,6 +775,10 @@ export function QuickProductModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !baseUnitId || !sellingPrice) return;
+    if (!allowDecimalQuantity && Number(openingQty || 0) > 0 && !isWholeNumberQty(openingQty)) {
+      showToast('Opening stock must be a whole number when decimal quantities are disabled.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const generatedSku =
@@ -802,12 +807,20 @@ export function QuickProductModal({
           baseUnitId,
           purchaseCost: Number(purchaseCost || 0).toFixed(2),
           sellingPrice: Number(sellingPrice || 0).toFixed(2),
-          reorderThreshold: '5.00',
+          reorderThreshold: allowDecimalQuantity ? '5.00' : '5',
+          allowDecimalQuantity,
           imageUrl,
           taxable: true,
           altUnits: altUnitsPayload,
           openingStock: activeBranchId
-            ? [{ branchId: activeBranchId, quantity: Number(openingQty || 0).toFixed(2) }]
+            ? [
+                {
+                  branchId: activeBranchId,
+                  quantity: allowDecimalQuantity
+                    ? Number(openingQty || 0).toFixed(2)
+                    : String(Math.round(Number(openingQty || 0))),
+                },
+              ]
             : [],
         }),
       });
@@ -815,6 +828,7 @@ export function QuickProductModal({
       setName('');
       setSku('');
       setSellingPrice('');
+      setAllowDecimalQuantity(true);
       setImageUrl(null);
       setHasAltUnit(false);
       setAltUnitId('');
@@ -906,7 +920,7 @@ export function QuickProductModal({
             <label className="block font-medium text-slate-700 mb-1">Opening Stock</label>
             <input
               type="number"
-              step="0.01"
+              step={allowDecimalQuantity ? '0.01' : '1'}
               min="0"
               value={openingQty}
               onChange={(e) => setOpeningQty(e.target.value)}
@@ -928,6 +942,22 @@ export function QuickProductModal({
               </option>
             ))}
           </select>
+        </div>
+        <div className="border border-slate-200 rounded-lg p-2.5 bg-slate-50/70">
+          <label className="inline-flex items-start gap-2 font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={allowDecimalQuantity}
+              onChange={(e) => setAllowDecimalQuantity(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-teal-700"
+            />
+            <span>
+              <span className="block">Allow decimal quantities</span>
+              <span className="block text-[11px] font-normal text-slate-500">
+                Uncheck for whole-unit products like tanks, doors, or machines so quantities stay whole numbers.
+              </span>
+            </span>
+          </label>
         </div>
         <div className="border border-slate-200 rounded-lg p-2.5 bg-slate-50/70 space-y-2">
           <div className="flex items-center justify-between">

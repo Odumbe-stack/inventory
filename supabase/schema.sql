@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS "products" (
 	"purchase_cost" numeric(18, 2) DEFAULT '0.00' NOT NULL,
 	"selling_price" numeric(18, 2) DEFAULT '0.00' NOT NULL,
 	"taxable" boolean DEFAULT true NOT NULL,
+	"allow_decimal_quantity" boolean DEFAULT true NOT NULL,
 	"reorder_threshold" numeric(18, 3) DEFAULT '10.000' NOT NULL,
 	"image_url" text,
 	"is_archived" boolean DEFAULT false NOT NULL,

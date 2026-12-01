@@ -112,7 +112,7 @@ export function MpesaSettingsPanel() {
             <form onSubmit={saveConfig} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">Business shortcode</label>
-                <input required inputMode="numeric" pattern="[0-9]{5,7}" maxLength={7} value={shortcode} onChange={e => setShortcode(e.target.value.replace(/\\D/g, ''))} placeholder="e.g. 123456" className={fieldClass} />
+                <input required inputMode="numeric" pattern="[0-9]{5,7}" maxLength={7} value={shortcode} onChange={e => setShortcode(e.target.value.replace(/\D/g, ''))} placeholder="e.g. 123456" className={fieldClass} />
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">Account type</label>

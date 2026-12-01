@@ -20,7 +20,7 @@ import {
   suppliers,
   unitsOfMeasure,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 
 export const purchasingAndContactsRouter = Router();
@@ -253,6 +253,29 @@ purchasingAndContactsRouter.post(
           if (qtyMilli <= 0 || unitCostCents < 0) {
             throw new Error('INVALID_PO_LINE');
           }
+
+          const [prod] = await tx
+            .select()
+            .from(products)
+            .where(and(eq(products.id, item.productId), eq(products.tenantId, tenantId)));
+          if (!prod) throw new Error('PRODUCT_NOT_FOUND');
+
+          const [prodUnit] = await tx
+            .select()
+            .from(productUnits)
+            .where(
+              and(
+                eq(productUnits.tenantId, tenantId),
+                eq(productUnits.productId, prod.id),
+                eq(productUnits.unitId, item.unitId)
+              )
+            );
+          const factorMilli = prodUnit ? toMilli(prodUnit.baseFactor) : 1000;
+          const baseQtyMilli = multiplyQtyByFactor(qtyMilli, factorMilli);
+          if (!prod.allowDecimalQuantity && (!isWholeMilli(qtyMilli) || !isWholeMilli(baseQtyMilli))) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+          }
+
           const lineTotalCents = multiplyQtyByMoney(qtyMilli, unitCostCents);
           totalAmountCents += lineTotalCents;
           prepared.push({
@@ -310,7 +333,16 @@ purchasingAndContactsRouter.post(
 
       res.status(201).json({ data: created });
     } catch (err: unknown) {
-      if ((err as Error)?.message === 'INVALID_PO_LINE') {
+      const msg = (err as Error)?.message || '';
+      if (msg === 'PRODUCT_NOT_FOUND') {
+        return res.status(404).json({ error: 'Selected product was not found.' });
+      }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
+        });
+      }
+      if (msg === 'INVALID_PO_LINE') {
         return res.status(422).json({ error: 'Ordered quantity must be positive and unit cost non-negative.' });
       }
       console.error('Error creating PO:', err);
@@ -350,6 +382,15 @@ purchasingAndContactsRouter.post(
           .from(purchaseOrderItems)
           .where(eq(purchaseOrderItems.purchaseOrderId, po.id));
         const poItemMap = new Map(poItems.map((i) => [i.id, i]));
+        const tenantProds = await tx
+          .select({
+            id: products.id,
+            name: products.name,
+            allowDecimalQuantity: products.allowDecimalQuantity,
+          })
+          .from(products)
+          .where(eq(products.tenantId, tenantId));
+        const prodMap = new Map(tenantProds.map((p) => [p.id, p]));
 
         const countRes = await tx
           .select({ count: sql<number>`COUNT(*)` })
@@ -398,6 +439,14 @@ purchasingAndContactsRouter.post(
             );
           const factorMilli = prodUnit ? toMilli(prodUnit.baseFactor) : 1000;
           const baseQtyAddedMilli = multiplyQtyByFactor(acceptedMilli, factorMilli);
+          const prod = prodMap.get(poItem.productId);
+          if (
+            prod &&
+            !prod.allowDecimalQuantity &&
+            (!isWholeMilli(acceptedMilli) || !isWholeMilli(rejectedMilli) || !isWholeMilli(baseQtyAddedMilli))
+          ) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+          }
 
           await tx.insert(goodsReceiptItems).values({
             tenantId,
@@ -511,6 +560,11 @@ purchasingAndContactsRouter.post(
       }
       if (msg === 'RECEIPT_EXCEEDS_ORDERED') {
         return res.status(422).json({ error: 'Accepted quantity cannot exceed remaining ordered quantity.' });
+      }
+      if (msg?.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Received quantities must be whole numbers.`,
+        });
       }
       console.error('Error recording goods receipt:', err);
       res.status(500).json({ error: 'Failed to record goods receipt.' });
@@ -643,6 +697,9 @@ purchasingAndContactsRouter.post(
           const baseQtyAddedMilli = multiplyQtyByFactor(qtyMilli, factorMilli);
           if (baseQtyAddedMilli <= 0) {
             throw new Error('INVALID_PURCHASE_LINE');
+          }
+          if (!prod.allowDecimalQuantity && (!isWholeMilli(qtyMilli) || !isWholeMilli(baseQtyAddedMilli))) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
           }
 
           const lineTotalCents = multiplyQtyByMoney(qtyMilli, unitCostCents);
@@ -848,6 +905,11 @@ purchasingAndContactsRouter.post(
       const msg = (err as Error)?.message;
       if (msg === 'SUPPLIER_NOT_FOUND' || msg === 'PRODUCT_NOT_FOUND') {
         return res.status(404).json({ error: 'Supplier or product not found.' });
+      }
+      if (msg?.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
+        });
       }
       if (msg === 'INVALID_PURCHASE_UNIT' || msg === 'INVALID_PURCHASE_LINE') {
         return res.status(422).json({ error: 'Purchased quantity must be positive and unit cost non-negative.' });

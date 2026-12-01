@@ -144,6 +144,7 @@ export const products = pgTable(
     purchaseCost: numeric('purchase_cost', { precision: 18, scale: 2 }).notNull().default('0.00'),
     sellingPrice: numeric('selling_price', { precision: 18, scale: 2 }).notNull().default('0.00'),
     taxable: boolean('taxable').notNull().default(true),
+    allowDecimalQuantity: boolean('allow_decimal_quantity').notNull().default(true),
     reorderThreshold: numeric('reorder_threshold', { precision: 18, scale: 3 }).notNull().default('10.000'),
     imageUrl: text('image_url'),
     isArchived: boolean('is_archived').notNull().default(false),

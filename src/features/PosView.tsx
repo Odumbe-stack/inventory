@@ -31,7 +31,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { useWorkspacePanel } from '../components/ui/Modal';
 import { ReceiptModal } from '../components/ui/ReceiptModal';
-import { formatMoney, formatQty } from '../utils/formatters';
+import { formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import {
   CalculatorModal,
   CheckoutMode,
@@ -437,6 +437,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       showToast(`Enter a selling price for "${unpricedLine.product.name}" in the cart table.`, 'error');
       return;
     }
+    const invalidWholeLine = cartSummary.computedLines.find(
+      (l) => l.product.allowDecimalQuantity === false && !isWholeNumberQty(l.quantity)
+    );
+    if (invalidWholeLine) {
+      showToast(`"${invalidWholeLine.product.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     if (shiftRequiredButClosed) {
       showToast(
         openByOtherUser
@@ -471,6 +478,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       showToast('No store location selected.', 'error');
       return;
     }
+    const invalidWholeLine = cartSummary.computedLines.find(
+      (l) => l.product.allowDecimalQuantity === false && !isWholeNumberQty(l.quantity)
+    );
+    if (invalidWholeLine) {
+      showToast(`"${invalidWholeLine.product.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
 
     const activePayments = payments
       .filter((p) => Number(p.amount) > 0)
@@ -495,7 +509,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         items: cartSummary.computedLines.map((l) => ({
           productId: l.product.id,
           unitId: l.unitId,
-          quantity: Number(l.quantity || 0).toFixed(2),
+          quantity:
+            l.product.allowDecimalQuantity === false
+              ? String(Math.round(Number(l.quantity || 0)))
+              : Number(l.quantity || 0).toFixed(2),
           unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
           savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
           discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
@@ -510,7 +527,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       const mpesaPayment = mpesaPayments[0];
       let res: { data: Sale };
       if (mpesaPayment && selectedIncomingPayment) {
-        if (mpesaPayment.providerReference.trim()) {
+        if (mpesaPayment.providerReference?.trim()) {
           throw new Error('Remove the manually entered M-Pesa reference and select the Paybill receipt again.');
         }
         const allocation = await apiFetch<{ data: Sale }>('/mpesa/complete-paybill-sale', {
@@ -672,6 +689,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
   const handleSavePosQuotation = async (status: 'draft' | 'active') => {
     if (cart.length === 0 || !activeBranchId) return;
+    const invalidWholeLine = cartSummary.computedLines.find(
+      (l) => l.product.allowDecimalQuantity === false && !isWholeNumberQty(l.quantity)
+    );
+    if (invalidWholeLine) {
+      showToast(`"${invalidWholeLine.product.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     if (status === 'active') {
       const unpriced = cartSummary.computedLines.find((l) => l.unitPrice <= 0);
       if (unpriced) {
@@ -696,7 +720,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
           items: cartSummary.computedLines.map((l) => ({
             productId: l.product.id,
             unitId: l.unitId,
-            quantity: Number(l.quantity || 0).toFixed(2),
+            quantity:
+              l.product.allowDecimalQuantity === false
+                ? String(Math.round(Number(l.quantity || 0)))
+                : Number(l.quantity || 0).toFixed(2),
             unitPrice: l.unitPrice.toFixed(2),
             discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
           })),
@@ -1010,12 +1037,12 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                           {line.product.sku}
                           {line.baseFactor !== 1 && (
                             <span className="text-teal-700 ml-1.5">
-                              = {formatQty(line.baseRequired, 2)} {line.product.baseUnit?.code || 'PCS'}
+                              = {formatProductQty(line.baseRequired, line.product.allowDecimalQuantity !== false)} {line.product.baseUnit?.code || 'PCS'}
                             </span>
                           )}
                           {line.stockShortage && (
                             <span className="text-red-600 font-semibold ml-1.5">
-                              (Stock: {formatQty(line.availableBase, 2)} {line.product.baseUnit?.code})
+                              (Stock: {formatProductQty(line.availableBase, line.product.allowDecimalQuantity !== false)} {line.product.baseUnit?.code})
                             </span>
                           )}
                         </div>
@@ -1076,8 +1103,8 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                           </button>
                           <input
                             type="number"
-                            step="0.01"
-                            min="0.01"
+                            step={line.product.allowDecimalQuantity === false ? '1' : '0.01'}
+                            min={line.product.allowDecimalQuantity === false ? '1' : '0.01'}
                             value={line.quantity}
                             onChange={(e) =>
                               setCart((prev) =>
@@ -1439,7 +1466,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                           </div>
                           <div className="w-full pt-1 border-t border-slate-100 space-y-0.5">
                             <div className="text-[10px] font-mono tabular-nums font-medium text-slate-700 truncate">
-                              {formatQty(stock, 2)} {unitCode} in stock
+                              {formatProductQty(stock, p.allowDecimalQuantity !== false)} {unitCode} in stock
                             </div>
                             <div className="text-[11px] font-mono tabular-nums font-bold text-teal-800">
                               {formatMoney(defaultPrice, currency)}
@@ -1479,7 +1506,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
                               {p.name}
                             </div>
                             <div className="text-[10px] font-mono text-slate-500 truncate">
-                              ({p.sku}) · {formatQty(stock, 2)} {unitCode}
+                              ({p.sku}) · {formatProductQty(stock, p.allowDecimalQuantity !== false)} {unitCode}
                             </div>
                           </div>
                         </button>

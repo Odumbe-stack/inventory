@@ -3,7 +3,7 @@ import { Plus, PackageCheck, CreditCard, Trash2, Pencil, Search, AlertTriangle, 
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
-import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
+import { formatDateTime, formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import type { Product, PurchaseOrder, Supplier } from '../types/hims';
 
 interface PoDraftItem {
@@ -359,6 +359,15 @@ export function PurchasingView() {
       showToast('Search and add at least one product to record this purchase.', 'error');
       return;
     }
+    const invalidWholeDp = dpItems.find((line) => {
+      const prod = products.find((p) => p.id === line.productId);
+      return prod?.allowDecimalQuantity === false && !isWholeNumberQty(line.quantity);
+    });
+    if (invalidWholeDp) {
+      const prod = products.find((p) => p.id === invalidWholeDp.productId);
+      showToast(`"${prod?.name || 'Product'}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     if (dpPaymentStatus === 'partial') {
       const partialVal = Number(dpPaidAmount);
       if (!Number.isFinite(partialVal) || partialVal < 0 || partialVal > Number(dpDraftTotal.toFixed(2))) {
@@ -369,6 +378,12 @@ export function PurchasingView() {
 
     setDpSubmitting(true);
     try {
+      const normalizedItems = dpItems.map((line) => {
+        const prod = products.find((p) => p.id === line.productId);
+        return prod?.allowDecimalQuantity === false
+          ? { ...line, quantity: String(Math.round(Number(line.quantity))) }
+          : line;
+      });
       await apiFetch('/purchases', {
         method: 'POST',
         body: JSON.stringify({
@@ -381,7 +396,7 @@ export function PurchasingView() {
           paymentMethod: dpPaymentMethod,
           paymentReference: dpPaymentRef,
           updateProductCost: dpUpdateProductCost,
-          items: dpItems,
+          items: normalizedItems,
         }),
       });
       showToast('Purchase recorded and stock added immediately.');
@@ -416,7 +431,22 @@ export function PurchasingView() {
       showToast('Search and add at least one product to the purchase order.', 'error');
       return;
     }
+    const invalidWholePo = poItems.find((line) => {
+      const prod = products.find((p) => p.id === line.productId);
+      return prod?.allowDecimalQuantity === false && !isWholeNumberQty(line.orderedQty);
+    });
+    if (invalidWholePo) {
+      const prod = products.find((p) => p.id === invalidWholePo.productId);
+      showToast(`"${prod?.name || 'Product'}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     try {
+      const normalizedPoItems = poItems.map((line) => {
+        const prod = products.find((p) => p.id === line.productId);
+        return prod?.allowDecimalQuantity === false
+          ? { ...line, orderedQty: String(Math.round(Number(line.orderedQty))) }
+          : line;
+      });
       await apiFetch('/purchase-orders', {
         method: 'POST',
         body: JSON.stringify({
@@ -424,7 +454,7 @@ export function PurchasingView() {
           supplierId: poSupplierId,
           invoiceNumber: poInvoice,
           notes: poNotes,
-          items: poItems,
+          items: normalizedPoItems,
         }),
       });
       showToast('Purchase order created.');
@@ -450,6 +480,19 @@ export function PurchasingView() {
   const handlePostReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!receivePo) return;
+    for (const [poItemId, val] of Object.entries(grnLines)) {
+      const poItem = receivePo.items.find((i) => i.id === poItemId);
+      const prod = products.find((p) => p.id === poItem?.productId);
+      if (prod?.allowDecimalQuantity === false) {
+        if (
+          (Number(val.acceptedQty || 0) > 0 && !isWholeNumberQty(val.acceptedQty)) ||
+          (Number(val.rejectedQty || 0) > 0 && !isWholeNumberQty(val.rejectedQty))
+        ) {
+          showToast(`"${prod.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+          return;
+        }
+      }
+    }
     try {
       const items = Object.entries(grnLines).map(([poItemId, val]) => ({
         poItemId,
@@ -1012,7 +1055,7 @@ export function PurchasingView() {
                           </div>
                           {inOrder && (
                             <span className="shrink-0 text-[10px] font-mono font-bold text-teal-800 bg-teal-100 px-1.5 rounded">
-                              {formatQty(inOrder.orderedQty, 2)}
+                              {formatProductQty(inOrder.orderedQty, p.allowDecimalQuantity !== false)}
                             </span>
                           )}
                         </div>
@@ -1031,7 +1074,7 @@ export function PurchasingView() {
                                 : 'text-slate-400'
                           }`}
                         >
-                          Stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
+                          Stock: {formatProductQty(stock, p.allowDecimalQuantity !== false)} {p.baseUnit?.code || 'PCS'}
                           {isOut ? ' · Out' : isLow ? ' · Low' : ''}
                         </div>
                       </button>
@@ -1072,7 +1115,7 @@ export function PurchasingView() {
                           <td className="px-3 py-2">
                             <div className="font-medium text-slate-900">{prod?.name}</div>
                             <div className="text-[11px] font-mono text-slate-500">
-                              {prod?.sku} · In stock: {formatQty(stock, 2)} {prod?.baseUnit?.code}
+                              {prod?.sku} · In stock: {formatProductQty(stock, prod?.allowDecimalQuantity !== false)} {prod?.baseUnit?.code}
                             </div>
                           </td>
                           <td className="px-2 py-2">
@@ -1106,8 +1149,8 @@ export function PurchasingView() {
                           <td className="px-2 py-2 text-right">
                             <input
                               type="number"
-                              step="0.01"
-                              min="0.01"
+                              step={prod?.allowDecimalQuantity === false ? '1' : '0.01'}
+                              min={prod?.allowDecimalQuantity === false ? '1' : '0.01'}
                               required
                               value={line.orderedQty}
                               onChange={(e) =>
@@ -1231,17 +1274,19 @@ export function PurchasingView() {
                   {receivePo.items.map((item) => {
                     const rem = Math.max(0, Number(item.orderedQty) - Number(item.receivedQty));
                     const state = grnLines[item.id] || { acceptedQty: '0', rejectedQty: '0' };
+                    const prod = products.find((p) => p.id === item.productId);
+                    const allowDec = prod?.allowDecimalQuantity !== false;
                     return (
                       <tr key={item.id}>
                         <td className="px-3 py-2.5">
                           <div className="font-medium text-slate-900">{item.product?.name}</div>
                           <div className="text-[11px] font-mono text-slate-500">{item.unit?.code}</div>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono">{formatQty(rem, 2)}</td>
+                        <td className="px-3 py-2.5 text-right font-mono">{formatProductQty(rem, allowDec)}</td>
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.01"
+                            step={allowDec ? '0.01' : '1'}
                             min="0"
                             max={rem}
                             value={state.acceptedQty}
@@ -1257,7 +1302,7 @@ export function PurchasingView() {
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.01"
+                            step={allowDec ? '0.01' : '1'}
                             min="0"
                             value={state.rejectedQty}
                             onChange={(e) =>
@@ -1671,7 +1716,7 @@ export function PurchasingView() {
                           </div>
                           {inPurchase && (
                             <span className="shrink-0 text-[10px] font-mono font-bold text-teal-800 bg-teal-100 px-1.5 rounded">
-                              {formatQty(inPurchase.quantity, 2)}
+                              {formatProductQty(inPurchase.quantity, p.allowDecimalQuantity !== false)}
                             </span>
                           )}
                         </div>
@@ -1690,7 +1735,7 @@ export function PurchasingView() {
                                 : 'text-slate-400'
                           }`}
                         >
-                          Stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
+                          Stock: {formatProductQty(stock, p.allowDecimalQuantity !== false)} {p.baseUnit?.code || 'PCS'}
                           {isOut ? ' · Out' : isLow ? ' · Low' : ''}
                         </div>
                       </button>
@@ -1734,9 +1779,9 @@ export function PurchasingView() {
                           <td className="px-3 py-2">
                             <div className="font-medium text-slate-900">{prod?.name}</div>
                             <div className="text-[11px] font-mono text-slate-500">
-                              {prod?.sku} · {formatQty(stock, 2)} →{' '}
+                              {prod?.sku} · {formatProductQty(stock, prod?.allowDecimalQuantity !== false)} →{' '}
                               <span className="text-emerald-700 font-semibold">
-                                {formatQty(stock + baseAdded, 2)} {prod?.baseUnit?.code}
+                                {formatProductQty(stock + baseAdded, prod?.allowDecimalQuantity !== false)} {prod?.baseUnit?.code}
                               </span>
                             </div>
                           </td>
@@ -1771,8 +1816,8 @@ export function PurchasingView() {
                           <td className="px-2 py-2 text-right">
                             <input
                               type="number"
-                              step="0.01"
-                              min="0.01"
+                              step={prod?.allowDecimalQuantity === false ? '1' : '0.01'}
+                              min={prod?.allowDecimalQuantity === false ? '1' : '0.01'}
                               required
                               value={line.quantity}
                               onChange={(e) =>
@@ -1786,7 +1831,7 @@ export function PurchasingView() {
                             />
                             {factor !== 1 && (
                               <div className="text-[10px] font-mono text-teal-700 mt-0.5">
-                                +{formatQty(baseAdded, 2)} {prod?.baseUnit?.code}
+                                +{formatProductQty(baseAdded, prod?.allowDecimalQuantity !== false)} {prod?.baseUnit?.code}
                               </div>
                             )}
                           </td>

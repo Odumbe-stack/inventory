@@ -20,7 +20,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
 import { ReceiptModal } from '../components/ui/ReceiptModal';
-import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
+import { formatDateTime, formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { downloadQuotationPdf, printElementById } from '../utils/printReceipt';
 import type {
   Customer,
@@ -300,6 +300,13 @@ export function QuotationsView() {
       showToast('Add at least one hardware item to the quotation.', 'error');
       return;
     }
+    const invalidWholeLine = lines.find(
+      (l) => l.product.allowDecimalQuantity === false && !isWholeNumberQty(l.quantity)
+    );
+    if (invalidWholeLine) {
+      showToast(`"${invalidWholeLine.product.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     if (!targetBranchId) {
       showToast('No store branch selected.', 'error');
       return;
@@ -327,7 +334,10 @@ export function QuotationsView() {
         items: lines.map((l) => ({
           productId: l.product.id,
           unitId: l.unitId,
-          quantity: Number(l.quantity || 0).toFixed(2),
+          quantity:
+            l.product.allowDecimalQuantity === false
+              ? String(Math.round(Number(l.quantity || 0)))
+              : Number(l.quantity || 0).toFixed(2),
           unitPrice: l.unitPrice !== '' ? Number(l.unitPrice || 0).toFixed(2) : '0.00',
           discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
         })),
@@ -896,7 +906,7 @@ export function QuotationsView() {
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-400 mt-0.5">
-                      In stock: {formatQty(stock, 2)} {p.baseUnit?.code || 'PCS'}
+                      In stock: {formatProductQty(stock, p.allowDecimalQuantity !== false)} {p.baseUnit?.code || 'PCS'}
                     </div>
                   </button>
                 );
@@ -972,8 +982,8 @@ export function QuotationsView() {
                           <td className="py-2 px-2 text-right">
                             <input
                               type="number"
-                              step="0.01"
-                              min="0.01"
+                              step={line.product.allowDecimalQuantity === false ? '1' : '0.01'}
+                              min={line.product.allowDecimalQuantity === false ? '1' : '0.01'}
                               value={line.quantity}
                               onChange={(e) =>
                                 setLines((prev) =>

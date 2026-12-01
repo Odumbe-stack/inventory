@@ -3,7 +3,7 @@ import { Printer, Edit3, History, Image as ImageIcon, Sparkles, Upload } from 'l
 import { Modal } from '../components/ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
-import { formatMoney, formatQty } from '../utils/formatters';
+import { formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { fetchProductImageViaAi, uploadProductImage } from '../utils/imageUpload';
 import type { Product } from '../types/hims';
 
@@ -482,6 +482,12 @@ export function ProductViewModal({
                   </span>
                 </div>
               </div>
+              <div>
+                <div className="text-slate-500">Quantity Entry</div>
+                <div className="font-semibold text-slate-900 mt-0.5">
+                  {product.allowDecimalQuantity === false ? 'Whole numbers only' : 'Decimals allowed'}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -525,7 +531,7 @@ export function ProductViewModal({
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs font-semibold text-slate-800">
               <span>Branch Stock Breakdown</span>
               <span className="font-mono">
-                Total: {formatQty(totalStock, 2)} {product.baseUnit?.code}
+                Total: {formatProductQty(totalStock, product.allowDecimalQuantity !== false)} {product.baseUnit?.code}
               </span>
             </div>
             <table className="w-full text-left text-xs">
@@ -540,19 +546,20 @@ export function ProductViewModal({
               <tbody className="divide-y divide-slate-100 bg-white">
                 {branches.map((br) => {
                   const bal = product.balances.find((b) => b.branchId === br.id);
+                  const allowDec = product.allowDecimalQuantity !== false;
                   return (
                     <tr key={br.id}>
                       <td className="px-4 py-2 text-slate-800">
                         <span className="font-mono font-semibold">{br.code}</span> — {br.name}
                       </td>
                       <td className="px-4 py-2 text-right font-mono font-semibold text-slate-900">
-                        {formatQty(bal?.quantity || 0, 2)} {product.baseUnit?.code}
+                        {formatProductQty(bal?.quantity || 0, allowDec)} {product.baseUnit?.code}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-slate-600">
-                        {formatQty(bal?.damagedQuantity || 0, 2)}
+                        {formatProductQty(bal?.damagedQuantity || 0, allowDec)}
                       </td>
                       <td className="px-4 py-2 text-right font-mono text-slate-600">
-                        {formatQty(bal?.inTransitQuantity || 0, 2)}
+                        {formatProductQty(bal?.inTransitQuantity || 0, allowDec)}
                       </td>
                     </tr>
                   );
@@ -565,19 +572,19 @@ export function ProductViewModal({
             <div>
               <div className="text-slate-500">Available Stock</div>
               <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                {formatQty(totalStock, 2)} {product.baseUnit?.code}
+                {formatProductQty(totalStock, product.allowDecimalQuantity !== false)} {product.baseUnit?.code}
               </div>
             </div>
             <div>
               <div className="text-slate-500">Damaged</div>
               <div className="font-mono font-semibold text-slate-700 mt-0.5">
-                {formatQty(totalDamaged, 2)} {product.baseUnit?.code}
+                {formatProductQty(totalDamaged, product.allowDecimalQuantity !== false)} {product.baseUnit?.code}
               </div>
             </div>
             <div>
               <div className="text-slate-500">Reorder Threshold</div>
               <div className="font-mono font-semibold text-slate-700 mt-0.5">
-                {formatQty(product.reorderThreshold || totalTransit * 0, 2)} {product.baseUnit?.code}
+                {formatProductQty(product.reorderThreshold || totalTransit * 0, product.allowDecimalQuantity !== false)} {product.baseUnit?.code}
               </div>
             </div>
           </div>
@@ -670,6 +677,7 @@ export function ProductOpeningStockModal({
   if (!product) return null;
 
   const unitCode = product.baseUnit?.code || 'PCS';
+  const allowDecimals = product.allowDecimalQuantity !== false;
   const hasMultipleBranches = branches.length > 1;
   const allowNegative = Boolean(activeTenant?.allowNegativeStock);
   const primaryBranch = branches[0];
@@ -701,10 +709,17 @@ export function ProductOpeningStockModal({
           return;
         }
         if (delta === 0) continue;
+        if (!allowDecimals && !isWholeNumberQty(delta)) {
+          showToast(
+            `"${product.name}" does not allow decimal quantities. Enter a whole number for ${br.name}.`,
+            'error'
+          );
+          return;
+        }
         const currentQty = Number(product.balances.find((b) => b.branchId === br.id)?.quantity || 0);
         if (!allowNegative && currentQty + delta < 0) {
           showToast(
-            `${br.name}: deducting ${Math.abs(delta)} exceeds current stock (${formatQty(currentQty, 2)} ${unitCode}).`,
+            `${br.name}: deducting ${Math.abs(delta)} exceeds current stock (${formatProductQty(currentQty, allowDecimals)} ${unitCode}).`,
             'error'
           );
           return;
@@ -714,6 +729,13 @@ export function ProductOpeningStockModal({
         const target = Number(raw === '' ? '0' : raw);
         if (!Number.isFinite(target) || (!allowNegative && target < 0)) {
           showToast(`Enter a valid non-negative stock quantity for ${br.name}.`, 'error');
+          return;
+        }
+        if (!allowDecimals && !isWholeNumberQty(target)) {
+          showToast(
+            `"${product.name}" does not allow decimal quantities. Enter a whole number for ${br.name}.`,
+            'error'
+          );
           return;
         }
         entries.push({ branchId: br.id, quantity: String(target) });
@@ -825,12 +847,12 @@ export function ProductOpeningStockModal({
                         <div className="font-mono text-[11px] text-slate-500">{br.code}</div>
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-slate-700">
-                        {formatQty(currentQty, 2)} {unitCode}
+                        {formatProductQty(currentQty, allowDecimals)} {unitCode}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <input
                           type="number"
-                          step="0.01"
+                          step={allowDecimals ? '0.01' : '1'}
                           min={entryMode === 'set' && !allowNegative ? '0' : undefined}
                           placeholder={entryMode === 'adjust' ? '+17 or -5' : '0'}
                           value={raw}
@@ -851,7 +873,7 @@ export function ProductOpeningStockModal({
                                 : 'text-slate-500'
                         }`}
                       >
-                        {formatQty(newQty, 2)} {unitCode}
+                        {formatProductQty(newQty, allowDecimals)} {unitCode}
                       </td>
                     </tr>
                   );
@@ -865,7 +887,7 @@ export function ProductOpeningStockModal({
               <div className="flex items-center justify-between">
                 <span className="text-slate-600">Current Stock On Hand</span>
                 <span className="font-mono font-semibold text-slate-900">
-                  {formatQty(primaryCurrent, 2)} {unitCode}
+                  {formatProductQty(primaryCurrent, allowDecimals)} {unitCode}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-4">
@@ -876,7 +898,7 @@ export function ProductOpeningStockModal({
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step={allowDecimals ? '0.01' : '1'}
                   min={entryMode === 'set' && !allowNegative ? '0' : undefined}
                   placeholder={entryMode === 'adjust' ? '+17 or -5' : '0'}
                   autoFocus
@@ -900,11 +922,11 @@ export function ProductOpeningStockModal({
                           : 'text-slate-800'
                   }`}
                 >
-                  {formatQty(primaryNewQty, 2)} {unitCode}
+                  {formatProductQty(primaryNewQty, allowDecimals)} {unitCode}
                   {primaryNewQty !== primaryCurrent && (
                     <span className="ml-1.5 font-normal">
                       ({primaryNewQty - primaryCurrent > 0 ? '+' : ''}
-                      {formatQty(primaryNewQty - primaryCurrent, 2)})
+                      {formatProductQty(primaryNewQty - primaryCurrent, allowDecimals)})
                     </span>
                   )}
                 </span>

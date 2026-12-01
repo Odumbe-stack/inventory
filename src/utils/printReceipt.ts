@@ -157,7 +157,7 @@ export function downloadReceiptPdf(
 
   // Faint business seal watermark, drawn first so receipt content remains crisp above it.
   const stampName = (activeTenant.name || activeTenant.receiptHeader || 'STORE').toUpperCase();
-  const stampParts = stampName.trim().split(/\\s+/).filter(Boolean);
+  const stampParts = stampName.trim().split(/\s+/).filter(Boolean);
   const stampInitials = stampParts.length > 1
     ? `${stampParts[0][0]}${stampParts[1][0]}`
     : (stampParts[0] || 'S').slice(0, 2);

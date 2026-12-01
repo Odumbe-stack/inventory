@@ -18,7 +18,7 @@ import {
   unitsOfMeasure,
   users,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import {
@@ -641,7 +641,7 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, async (req: A
       new Set(saleRows.map((s) => s.cashierUserId).filter((id): id is number => typeof id === 'number'))
     );
 
-    const [branchRows, custRows, itemRows, payRows, returnRows, cashierRows] = await Promise.all([
+    const [branchRows, custRows, itemRows, payRows, returnRows, prodRows, cashierRows] = await Promise.all([
       db.select().from(branches).where(eq(branches.tenantId, tenantId)),
       db.select().from(customers).where(eq(customers.tenantId, tenantId)),
       db.select().from(saleItems).where(eq(saleItems.tenantId, tenantId)),
@@ -653,6 +653,13 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, async (req: A
         })
         .from(returns)
         .where(eq(returns.tenantId, tenantId)),
+      db
+        .select({
+          id: products.id,
+          allowDecimalQuantity: products.allowDecimalQuantity,
+        })
+        .from(products)
+        .where(eq(products.tenantId, tenantId)),
       cashierIds.length > 0
         ? db
             .select({
@@ -667,13 +674,18 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, async (req: A
 
     const bMap = new Map(branchRows.map((b) => [b.id, b]));
     const cMap = new Map(custRows.map((c) => [c.id, c]));
+    const pDecimalMap = new Map(prodRows.map((p) => [p.id, p.allowDecimalQuantity]));
     const uMap = new Map(cashierRows.map((u) => [u.id, u]));
 
-    const itemsBySaleId = new Map<string, typeof itemRows>();
+    const itemsBySaleId = new Map<string, Array<(typeof itemRows)[number] & { allowDecimalQuantity: boolean }>>();
     for (const item of itemRows) {
+      const enrichedItem = {
+        ...item,
+        allowDecimalQuantity: pDecimalMap.get(item.productId) ?? true,
+      };
       const list = itemsBySaleId.get(item.saleId);
-      if (list) list.push(item);
-      else itemsBySaleId.set(item.saleId, [item]);
+      if (list) list.push(enrichedItem);
+      else itemsBySaleId.set(item.saleId, [enrichedItem]);
     }
 
     const paymentsBySaleId = new Map<string, typeof payRows>();
@@ -723,7 +735,7 @@ posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, async (re
 
     if (!sale) return res.status(404).json({ error: 'Sale not found.' });
 
-    const [items, payList, [branch], [customer], returnRows, [cashier]] = await Promise.all([
+    const [items, payList, [branch], [customer], returnRows, [cashier], prodRows] = await Promise.all([
       db.select().from(saleItems).where(eq(saleItems.saleId, sale.id)),
       db.select().from(payments).where(eq(payments.saleId, sale.id)),
       db.select().from(branches).where(eq(branches.id, sale.branchId)),
@@ -740,8 +752,13 @@ posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, async (re
             .from(users)
             .where(eq(users.id, sale.cashierUserId))
         : Promise.resolve([null]),
+      db
+        .select({ id: products.id, allowDecimalQuantity: products.allowDecimalQuantity })
+        .from(products)
+        .where(eq(products.tenantId, tenantId)),
     ]);
 
+    const pDecimalMap = new Map(prodRows.map((p) => [p.id, p.allowDecimalQuantity]));
     const returnCents = returnRows.reduce((sum, r) => sum + toCents(r.refundAmount), 0);
 
     res.json({
@@ -752,7 +769,10 @@ posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, async (re
         returnDue: fromCents(returnCents),
         branch,
         customer,
-        items,
+        items: items.map((item) => ({
+          ...item,
+          allowDecimalQuantity: pDecimalMap.get(item.productId) ?? true,
+        })),
         payments: payList,
       },
     });
@@ -861,6 +881,11 @@ posAndSalesRouter.post(
       if (msg === 'PRICE_OVERRIDE_FORBIDDEN') {
         return res.status(403).json({
           error: 'Your role cannot override prices for already-priced products.',
+        });
+      }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
         });
       }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {
@@ -1052,6 +1077,9 @@ posAndSalesRouter.patch(
           if (!prod || (prod.isArchived && !existingProductIds.has(prod.id))) {
             throw new Error('PRODUCT_UNAVAILABLE');
           }
+          if (!prod.allowDecimalQuantity && !isWholeMilli(qtyMilli)) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+          }
 
           const [prodUnit] = await tx
             .select()
@@ -1072,6 +1100,9 @@ posAndSalesRouter.patch(
 
           const factorMilli = toMilli(prodUnit.baseFactor);
           const baseQtyMilli = multiplyQtyByFactor(qtyMilli, factorMilli);
+          if (!prod.allowDecimalQuantity && !isWholeMilli(baseQtyMilli)) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+          }
 
           let [bal] = await tx
             .select()
@@ -1426,6 +1457,11 @@ posAndSalesRouter.patch(
             'Cannot reduce cash payment on this sale because part of that cash was already refunded or paid out from the register drawer. A cash drawer cannot go negative.',
         });
       }
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Enter a whole number.`,
+        });
+      }
       if (msg === 'PRODUCT_UNAVAILABLE' || msg === 'INVALID_UNIT' || msg === 'INVALID_QUANTITY') {
         return res.status(422).json({ error: 'Invalid product, unit, or quantity in edited sale.' });
       }
@@ -1541,6 +1577,15 @@ posAndSalesRouter.post(
 
         const sItems = await tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id));
         const sItemMap = new Map(sItems.map((si) => [si.id, si]));
+        const tenantProds = await tx
+          .select({
+            id: products.id,
+            name: products.name,
+            allowDecimalQuantity: products.allowDecimalQuantity,
+          })
+          .from(products)
+          .where(eq(products.tenantId, tenantId));
+        const prodMap = new Map(tenantProds.map((p) => [p.id, p]));
 
         const grossLinesSumCents = sItems.reduce((acc, si) => acc + toCents(si.lineTotal), 0);
         const saleGrandTotalCents = toCents(sale.grandTotal);
@@ -1572,6 +1617,10 @@ posAndSalesRouter.post(
           // Proportional base quantity & prorated net return value
           const ratio = qtyMilli / toMilli(sItem.quantity);
           const baseQtyMilli = Math.round(toMilli(sItem.baseQuantity) * ratio);
+          const prod = prodMap.get(sItem.productId);
+          if (prod && !prod.allowDecimalQuantity && (!isWholeMilli(qtyMilli) || !isWholeMilli(baseQtyMilli))) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+          }
           const refundLineCents = Math.round(toCents(sItem.lineTotal) * ratio * discountRatio);
           const condition: 'sellable' | 'damaged' =
             reqItem.condition === 'damaged' ? 'damaged' : 'sellable';
@@ -1812,6 +1861,11 @@ posAndSalesRouter.post(
       }
       if (msg === 'RETURN_QTY_EXCEEDED') {
         return res.status(422).json({ error: 'Return quantity exceeds remaining returnable quantity.' });
+      }
+      if (msg?.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Return quantity must be a whole number.`,
+        });
       }
       if (msg?.startsWith('INSUFFICIENT_DRAWER_CASH:')) {
         const [, avail, needed] = msg.split(':');

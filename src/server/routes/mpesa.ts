@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
-import { auditLogs, branches, payments, saleItems, sales } from '../../db/schema.ts';
+import { auditLogs, branches, payments, products, productUnits, saleItems, sales } from '../../db/schema.ts';
+import { isWholeMilli, multiplyQtyByFactor, toMilli } from '../decimal.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
@@ -97,6 +98,47 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
       }
       if (checkout.payments.some((payment: any) => !payment || !['cash','mpesa','card','bank_transfer','credit'].includes(payment.method) || !Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0)) {
         return res.status(400).json({ error: 'Checkout contains an invalid payment line.' });
+      }
+      const productIds: string[] = Array.from(
+        new Set<string>(
+          checkout.items
+            .map((item: any) => item?.productId)
+            .filter((id: unknown): id is string => typeof id === 'string')
+        )
+      );
+      if (productIds.length > 0) {
+        const [prodRows, prodUnitRows] = await Promise.all([
+          db
+            .select({ id: products.id, name: products.name, allowDecimalQuantity: products.allowDecimalQuantity, isArchived: products.isArchived })
+            .from(products)
+            .where(and(eq(products.tenantId, req.tenant!.id), inArray(products.id, productIds))),
+          db
+            .select({ productId: productUnits.productId, unitId: productUnits.unitId, baseFactor: productUnits.baseFactor })
+            .from(productUnits)
+            .where(and(eq(productUnits.tenantId, req.tenant!.id), inArray(productUnits.productId, productIds))),
+        ]);
+        const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+        const unitMap = new Map(prodUnitRows.map((u) => [`${u.productId}:${u.unitId}`, u]));
+        for (const item of checkout.items) {
+          const qtyMilli = toMilli(item?.quantity);
+          if (qtyMilli <= 0) {
+            return res.status(422).json({ error: 'Invalid product quantity in checkout.' });
+          }
+          const prod = prodMap.get(item?.productId);
+          if (!prod || prod.isArchived) {
+            return res.status(422).json({ error: 'One or more products in checkout are unavailable.' });
+          }
+          if (!prod.allowDecimalQuantity && !isWholeMilli(qtyMilli)) {
+            return res.status(422).json({ error: `"${prod.name}" does not allow decimal quantities. Enter a whole number.` });
+          }
+          const unitRow = unitMap.get(`${prod.id}:${item?.unitId}`);
+          if (unitRow && !prod.allowDecimalQuantity) {
+            const baseQtyMilli = multiplyQtyByFactor(qtyMilli, toMilli(unitRow.baseFactor));
+            if (!isWholeMilli(baseQtyMilli)) {
+              return res.status(422).json({ error: `"${prod.name}" does not allow decimal quantities. Enter a whole number.` });
+            }
+          }
+        }
       }
     }
     if (!phone) return res.status(400).json({ error: 'Enter a valid Kenyan Safaricom number, e.g. 0712345678.' });
@@ -418,6 +460,9 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     const message = (error as Error)?.message || '';
     if (message === 'PAYMENT_NOT_CONFIRMED') return res.status(409).json({ error: 'Payment confirmation changed. No sale was created.' });
     if (message === 'PAYMENT_INTENT_NOT_FOUND') return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    if (message.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+      return res.status(422).json({ error: `"${message.slice('DECIMAL_QTY_DISALLOWED:'.length)}" does not allow decimal quantities. Enter a whole number.` });
+    }
     console.error('[M-Pesa] Sale finalization failed:', error);
     return res.status(500).json({ error: 'Unable to finalize the M-Pesa sale.' });
   }
@@ -475,7 +520,7 @@ mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, req
     const consumerKey = String(req.body?.consumerKey || '').trim();
     const consumerSecret = String(req.body?.consumerSecret || '').trim();
     const passkey = String(req.body?.passkey || '').trim();
-    if (!/^\\d{5,7}$/.test(shortcode)) return res.status(400).json({ error: 'Enter a valid 5–7 digit business shortcode.' });
+    if (!/^\d{5,7}$/.test(shortcode)) return res.status(400).json({ error: 'Enter a valid 5–7 digit business shortcode.' });
     if (!consumerKey || !consumerSecret) return res.status(400).json({ error: 'Daraja consumer key and consumer secret are required.' });
     if (environment === 'production' && !passkey) return res.status(400).json({ error: 'Production STK Push requires the business passkey.' });
     const encryptedKey = encryptMpesaSecret(consumerKey);
@@ -543,7 +588,7 @@ mpesaRouter.post('/payments/c2b/confirmation', async (req, res) => {
     const amount = Number(payload.TransAmount);
     const reference = String(payload.BillRefNumber || '').trim().slice(0, 120) || null;
     const rawTime = String(payload.TransTime || '');
-    if (!/^\\d{5,7}$/.test(shortcode) || !/^[A-Z0-9]{8,20}$/.test(receipt) || !Number.isFinite(amount) || amount <= 0) {
+    if (!/^\d{5,7}$/.test(shortcode) || !/^[A-Z0-9]{8,20}$/.test(receipt) || !Number.isFinite(amount) || amount <= 0) {
       return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid transaction fields.' });
     }
     const configResult = await pool.query(
@@ -557,8 +602,8 @@ mpesaRouter.post('/payments/c2b/confirmation', async (req, res) => {
       return res.status(200).json({ ResultCode: 1, ResultDesc: 'Business shortcode is not active.' });
     }
     let transactionTime: Date | null = null;
-    if (/^\\d{14}$/.test(rawTime)) {
-      const iso = rawTime.replace(/^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})$/, '$1-$2-$3T$4:$5:$6+03:00');
+    if (/^\d{14}$/.test(rawTime)) {
+      const iso = rawTime.replace(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/, '$1-$2-$3T$4:$5:$6+03:00');
       const parsed = new Date(iso);
       if (!Number.isNaN(parsed.getTime())) transactionTime = parsed;
     }
@@ -852,6 +897,9 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
     if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open a cash register before completing this sale.' });
     if (message === 'UNDERPAID') return res.status(409).json({ error: 'Payment lines do not cover the sale total.' });
     if (message === 'CREDIT_NOT_ALLOWED' || message === 'CREDIT_LIMIT_EXCEEDED') return res.status(409).json({ error: 'Customer credit authorization failed.' });
+    if (message.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+      return res.status(422).json({ error: `"${message.slice('DECIMAL_QTY_DISALLOWED:'.length)}" does not allow decimal quantities. Enter a whole number.` });
+    }
     if (message.startsWith('INSUFFICIENT_STOCK:')) return res.status(409).json({ error: message.slice('INSUFFICIENT_STOCK:'.length) + ' has insufficient stock.' });
     console.error('[M-Pesa] Paybill sale allocation failed:', error);
     return res.status(500).json({ error: 'Unable to allocate this Paybill receipt to the sale.' });

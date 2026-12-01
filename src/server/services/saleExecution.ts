@@ -15,7 +15,7 @@ import {
   tenants,
   unitsOfMeasure,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
 import type { PermissionKey } from '../rbac.ts';
 
 export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -139,6 +139,9 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
       .from(products)
       .where(and(eq(products.id, rawItem.productId), eq(products.tenantId, tenant.id)));
     if (!prod || prod.isArchived) throw new Error('PRODUCT_UNAVAILABLE');
+    if (!prod.allowDecimalQuantity && !isWholeMilli(qtyMilli)) {
+      throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+    }
 
     const [prodUnit] = await tx
       .select()
@@ -159,6 +162,9 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
 
     const factorMilli = toMilli(prodUnit.baseFactor);
     const baseQtyMilli = multiplyQtyByFactor(qtyMilli, factorMilli);
+    if (!prod.allowDecimalQuantity && !isWholeMilli(baseQtyMilli)) {
+      throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
+    }
 
     let [bal] = await tx
       .select()

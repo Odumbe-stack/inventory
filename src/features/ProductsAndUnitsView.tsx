@@ -33,7 +33,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
-import { formatMoney, formatQty } from '../utils/formatters';
+import { formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { fetchProductImageViaAi, uploadProductImage } from '../utils/imageUpload';
 import { ProductImportModal } from './ProductImportModal';
 import { ProductHistoryModal } from './ProductHistoryModal';
@@ -164,6 +164,7 @@ export function ProductsAndUnitsView() {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [taxable, setTaxable] = useState(true);
+  const [allowDecimalQuantity, setAllowDecimalQuantity] = useState(true);
   const [isArchivedEdit, setIsArchivedEdit] = useState(false);
   const [openingQty, setOpeningQty] = useState('0');
   const [altUnits, setAltUnits] = useState<AltUnitDraft[]>([]);
@@ -401,7 +402,7 @@ export function ProductsAndUnitsView() {
       'Business Location': getProductLocationLabel(p),
       'Unit Purchase Price': Number(p.purchaseCost).toFixed(2),
       'Selling Price': Number(p.sellingPrice).toFixed(2),
-      'Current Stock': `${formatQty(getProductStockQty(p), 2)} ${p.baseUnit?.name || p.baseUnit?.code || ''}`.trim(),
+      'Current Stock': `${formatProductQty(getProductStockQty(p), p.allowDecimalQuantity !== false)} ${p.baseUnit?.name || p.baseUnit?.code || ''}`.trim(),
       'Product Type': getProductTypeLabel(p),
       Category: p.category?.name || '',
       Tax: p.taxable ? `VAT ${taxRateLabel}` : 'Exempt',
@@ -468,6 +469,7 @@ export function ProductsAndUnitsView() {
     setReorderThreshold('10');
     setImageUrl(null);
     setTaxable(true);
+    setAllowDecimalQuantity(true);
     setIsArchivedEdit(false);
     setOpeningQty('0');
     setAltUnits([]);
@@ -476,6 +478,8 @@ export function ProductsAndUnitsView() {
 
   const openEditProduct = (p: Product) => {
     const currentDefaultSale = p.units.find((u) => u.isDefaultSaleUnit)?.unitId || p.baseUnitId;
+    const allowDec = p.allowDecimalQuantity !== false;
+    const rtNum = Number(p.reorderThreshold || 0);
     setEditingProduct(p);
     setDuplicatingFromSku(null);
     setSku(p.sku);
@@ -488,9 +492,12 @@ export function ProductsAndUnitsView() {
     setStockConversionFactor('1');
     setPurchaseCost(Number(p.purchaseCost || 0).toFixed(2));
     setSellingPrice(Number(p.sellingPrice || 0).toFixed(2));
-    setReorderThreshold(Number(p.reorderThreshold || 0).toFixed(2));
+    setReorderThreshold(
+      allowDec ? rtNum.toFixed(2) : Number.isInteger(rtNum) ? String(rtNum) : rtNum.toFixed(2)
+    );
     setImageUrl(p.imageUrl || null);
     setTaxable(p.taxable);
+    setAllowDecimalQuantity(allowDec);
     setIsArchivedEdit(p.isArchived);
     setAltUnits(
       p.units
@@ -515,6 +522,8 @@ export function ProductsAndUnitsView() {
     }
 
     const currentDefaultSale = p.units.find((u) => u.isDefaultSaleUnit)?.unitId || p.baseUnitId;
+    const allowDec = p.allowDecimalQuantity !== false;
+    const rtNum = Number(p.reorderThreshold || 0);
     setEditingProduct(null);
     setDuplicatingFromSku(p.sku);
     setSku(copySku);
@@ -527,9 +536,12 @@ export function ProductsAndUnitsView() {
     setStockConversionFactor('1');
     setPurchaseCost(Number(p.purchaseCost || 0).toFixed(2));
     setSellingPrice(Number(p.sellingPrice || 0).toFixed(2));
-    setReorderThreshold(Number(p.reorderThreshold || 0).toFixed(2));
+    setReorderThreshold(
+      allowDec ? rtNum.toFixed(2) : Number.isInteger(rtNum) ? String(rtNum) : rtNum.toFixed(2)
+    );
     setImageUrl(p.imageUrl || null);
     setTaxable(p.taxable);
+    setAllowDecimalQuantity(allowDec);
     setIsArchivedEdit(false);
     setOpeningQty('0');
     setAltUnits(
@@ -643,6 +655,23 @@ export function ProductsAndUnitsView() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!allowDecimalQuantity) {
+      if (reorderThreshold.trim() !== '' && !isWholeNumberQty(reorderThreshold)) {
+        showToast(
+          `"${name.trim() || 'This product'}" has decimal quantities disabled. Reorder threshold must be a whole number.`,
+          'error'
+        );
+        return;
+      }
+      if (!editingProduct && openingQty.trim() !== '' && Number(openingQty) > 0 && !isWholeNumberQty(openingQty)) {
+        showToast(
+          `"${name.trim() || 'This product'}" has decimal quantities disabled. Opening stock must be a whole number.`,
+          'error'
+        );
+        return;
+      }
+    }
+
     const cleanedAlts = altUnits.filter((a) => a.unitId && a.unitId !== baseUnitId);
     const resolvedDefaultSaleUnitId =
       defaultSaleUnitId === baseUnitId || cleanedAlts.some((a) => a.unitId === defaultSaleUnitId)
@@ -670,6 +699,7 @@ export function ProductsAndUnitsView() {
             reorderThreshold,
             imageUrl,
             taxable,
+            allowDecimalQuantity,
             isArchived: isArchivedEdit,
             altUnits: cleanedAlts,
           }),
@@ -690,6 +720,7 @@ export function ProductsAndUnitsView() {
             reorderThreshold,
             imageUrl,
             taxable,
+            allowDecimalQuantity,
             altUnits: cleanedAlts,
             openingStock:
               Number(openingQty) > 0 && activeBranchId
@@ -1516,7 +1547,14 @@ export function ProductsAndUnitsView() {
                                         : 'text-slate-900'
                                   }`}
                                 >
-                                  {formatQty(stockQty, 2)} {unitLabel}
+                                  <div>
+                                    {formatProductQty(stockQty, p.allowDecimalQuantity !== false)} {unitLabel}
+                                  </div>
+                                  {p.allowDecimalQuantity === false && (
+                                    <div className="text-[10px] font-sans font-normal text-slate-400">
+                                      Whole qty only
+                                    </div>
+                                  )}
                                 </td>
                               )}
 
@@ -1709,7 +1747,7 @@ export function ProductsAndUnitsView() {
                                 : 'text-slate-900'
                           }`}
                         >
-                          {formatQty(qty, 2)} {p.baseUnit?.code}
+                          {formatProductQty(qty, p.allowDecimalQuantity !== false)} {p.baseUnit?.code}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-slate-800">
                           {formatMoney(costVal, currency)}
@@ -2154,7 +2192,7 @@ export function ProductsAndUnitsView() {
               </label>
               <input
                 type="number"
-                step="0.01"
+                step={allowDecimalQuantity ? '0.01' : '1'}
                 min="0"
                 value={reorderThreshold}
                 onChange={(e) => setReorderThreshold(e.target.value)}
@@ -2168,7 +2206,7 @@ export function ProductsAndUnitsView() {
                 </label>
                 <input
                   type="number"
-                  step="0.01"
+                  step={allowDecimalQuantity ? '0.01' : '1'}
                   min="0"
                   value={openingQty}
                   onChange={(e) => setOpeningQty(e.target.value)}
@@ -2233,27 +2271,43 @@ export function ProductsAndUnitsView() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={taxable}
-                onChange={(e) => setTaxable(e.target.checked)}
-                className="rounded border-slate-300 text-teal-700"
-              />
-              Product is subject to business tax ({activeTenant?.taxRate}%)
-            </label>
-            {editingProduct && (
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-6">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={isArchivedEdit}
-                  onChange={(e) => setIsArchivedEdit(e.target.checked)}
-                  className="rounded border-slate-300 text-amber-700"
+                  checked={taxable}
+                  onChange={(e) => setTaxable(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-700"
                 />
-                Not for selling (Archive)
+                Product is subject to business tax ({activeTenant?.taxRate}%)
               </label>
-            )}
+              {editingProduct && (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isArchivedEdit}
+                    onChange={(e) => setIsArchivedEdit(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-700"
+                  />
+                  Not for selling (Archive)
+                </label>
+              )}
+            </div>
+            <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowDecimalQuantity}
+                onChange={(e) => setAllowDecimalQuantity(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-teal-700"
+              />
+              <span>
+                <span className="font-medium text-slate-900">Allow decimal quantities</span>
+                <span className="block text-[11px] text-slate-500">
+                  Uncheck for whole-unit products like tanks so fractional quantities like 0.30 cannot be entered.
+                </span>
+              </span>
+            </label>
           </div>
 
           {/* Alternative Unit Conversions */}

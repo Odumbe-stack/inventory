@@ -33,7 +33,7 @@ import { ReceiptModal } from '../components/ui/ReceiptModal';
 import { SaleDocumentModal } from '../components/ui/SaleDocumentModal';
 import { EditSaleModal } from './EditSaleModal';
 import type { NavSectionKey } from '../components/layout/AppShell';
-import { downloadCsv, formatDateTime, formatMoney, formatQty } from '../utils/formatters';
+import { downloadCsv, formatDateTime, formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { printElementById } from '../utils/printReceipt';
 import type { SaleDocumentType } from '../utils/saleDocuments';
 import type { Sale } from '../types/hims';
@@ -1029,13 +1029,23 @@ export function SalesAndReturnsView({
   const handleProcessReturn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!returnTargetSale) return;
-    const selectedItems = Object.entries(returnLines)
-      .filter(([, val]) => Number(val.qty) > 0)
-      .map(([saleItemId, val]) => ({
+    const positiveEntries = Object.entries(returnLines).filter(([, val]) => Number(val.qty) > 0);
+    for (const [saleItemId, val] of positiveEntries) {
+      const item = returnTargetSale.items.find((i) => i.id === saleItemId);
+      if (item?.allowDecimalQuantity === false && !isWholeNumberQty(val.qty)) {
+        showToast(`"${item.productName}" does not allow decimal quantities. Enter a whole number.`, 'error');
+        return;
+      }
+    }
+    const selectedItems = positiveEntries.map(([saleItemId, val]) => {
+      const item = returnTargetSale.items.find((i) => i.id === saleItemId);
+      const allowDec = item?.allowDecimalQuantity !== false;
+      return {
         saleItemId,
-        quantity: Number(val.qty).toFixed(2),
+        quantity: allowDec ? Number(val.qty).toFixed(2) : String(Math.round(Number(val.qty))),
         condition: val.condition,
-      }));
+      };
+    });
 
     if (selectedItems.length === 0) {
       showToast('Enter a positive return quantity for at least one item.', 'error');
@@ -2208,6 +2218,7 @@ export function SalesAndReturnsView({
                   {returnTargetSale.items.map((item) => {
                     const remaining = Math.max(0, Number(item.quantity) - Number(item.returnedQty));
                     const state = returnLines[item.id] || { qty: '0', condition: 'sellable' };
+                    const allowDec = item.allowDecimalQuantity !== false;
                     return (
                       <tr key={item.id}>
                         <td className="px-3 py-2.5">
@@ -2215,12 +2226,12 @@ export function SalesAndReturnsView({
                           <div className="text-[11px] text-slate-500">{item.unitName}</div>
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono">
-                          {formatQty(item.quantity, 2)} / {formatQty(remaining, 2)}
+                          {formatProductQty(item.quantity, allowDec)} / {formatProductQty(remaining, allowDec)}
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           <input
                             type="number"
-                            step="0.01"
+                            step={allowDec ? '0.01' : '1'}
                             min="0"
                             max={remaining}
                             disabled={remaining <= 0}

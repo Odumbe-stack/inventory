@@ -112,6 +112,7 @@ export interface Product {
   purchaseCost: string;
   sellingPrice: string;
   taxable: boolean;
+  allowDecimalQuantity: boolean;
   reorderThreshold: string;
   imageUrl: string | null;
   isArchived: boolean;
@@ -176,6 +177,7 @@ export interface SaleItem {
   taxAmount: string;
   lineTotal: string;
   returnedQty: string;
+  allowDecimalQuantity?: boolean;
 }
 
 export interface PaymentRecord {
@@ -320,6 +322,7 @@ export interface ImportedProductCandidate {
   reorderThreshold: string;
   openingStock: string;
   taxable: boolean;
+  allowDecimalQuantity?: boolean;
   altUnitCode: string;
   altUnitFactor: string;
   altUnitPrice: string;
@@ -434,6 +437,7 @@ export interface ProductHistoryResponse {
     sellingPrice: string;
     reorderThreshold: string;
     taxable: boolean;
+    allowDecimalQuantity: boolean;
     isArchived: boolean;
     createdAt: string;
   };

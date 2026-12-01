@@ -24,7 +24,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
   const tz = activeTenant.timezone;
   const hasMultipleBranches = branches.length > 1;
   const businessTitle = (activeTenant.receiptHeader || activeTenant.name || 'STORE').toUpperCase();
-  const stampWords = (activeTenant.name || businessTitle).trim().split(/\\s+/).filter(Boolean);
+  const stampWords = (activeTenant.name || businessTitle).trim().split(/\s+/).filter(Boolean);
   const stampInitials = stampWords.length > 1
     ? `${stampWords[0][0]}${stampWords[1][0]}`.toUpperCase()
     : (stampWords[0] || 'S').slice(0, 2).toUpperCase();
@@ -61,8 +61,8 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
         >
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden">
             <div className="flex h-44 w-44 -rotate-[18deg] flex-col items-center justify-center rounded-full border-[3px] border-double border-slate-300 p-3 text-center text-slate-300 opacity-[0.12]">
-              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-slate-300 text-[30px] font-black tracking-tight">{'{stampInitials}'}</div>
-              <p className="mt-2 max-w-full text-[9px] font-black uppercase tracking-[0.16em]">{'{businessTitle}'}</p>
+              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-slate-300 text-[30px] font-black tracking-tight">{stampInitials}</div>
+              <p className="mt-2 max-w-full text-[9px] font-black uppercase tracking-[0.16em]">{businessTitle}</p>
               <p className="mt-1 text-[7px] font-bold uppercase tracking-[0.22em]">Official receipt</p>
             </div>
           </div>

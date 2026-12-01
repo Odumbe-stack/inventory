@@ -8,6 +8,10 @@ declare global {
   // Reuse the PostgreSQL pool across hot reloads and serverless invocations.
   // eslint-disable-next-line no-var
   var _postgresPool: Pool | undefined;
+  // eslint-disable-next-line no-var
+  var _schemaUpgradesDone: boolean | undefined;
+  // eslint-disable-next-line no-var
+  var _schemaUpgradesPromise: Promise<void> | undefined;
 }
 
 const isServerless = Boolean(
@@ -185,6 +189,23 @@ export async function checkDatabaseConnection(): Promise<void> {
   } finally {
     client.release();
   }
+}
+
+export async function ensureSchemaUpgrades(): Promise<void> {
+  if (global._schemaUpgradesDone) return;
+  if (!global._schemaUpgradesPromise) {
+    global._schemaUpgradesPromise = (async () => {
+      const pool = createPool();
+      await pool.query(
+        'ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "allow_decimal_quantity" boolean DEFAULT true NOT NULL;'
+      );
+      global._schemaUpgradesDone = true;
+    })().catch((err) => {
+      global._schemaUpgradesPromise = undefined;
+      throw err;
+    });
+  }
+  await global._schemaUpgradesPromise;
 }
 
 // Fail immediately if database configuration is missing or invalid.

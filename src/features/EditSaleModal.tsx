@@ -3,7 +3,7 @@ import { AlertTriangle, Plus, Search, Trash2 } from 'lucide-react';
 import { Modal } from '../components/ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
-import { formatMoney, formatQty } from '../utils/formatters';
+import { formatMoney, formatQty, isWholeNumberQty } from '../utils/formatters';
 import type { Customer, Product, Sale } from '../types/hims';
 
 interface EditSaleLine {
@@ -297,6 +297,18 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
       showToast('All line items require a positive quantity and selling price.', 'error');
       return;
     }
+    const invalidWholeLine = lines.find((l) => {
+      const prod = productMap.get(l.productId);
+      return prod?.allowDecimalQuantity === false && !isWholeNumberQty(l.quantity);
+    });
+    if (invalidWholeLine) {
+      const prod = productMap.get(invalidWholeLine.productId);
+      showToast(
+        `"${prod?.name || invalidWholeLine.fallbackProductName}" does not allow decimal quantities. Enter a whole number.`,
+        'error'
+      );
+      return;
+    }
     const validPayments = payments
       .filter((p) => Number(p.amount) > 0)
       .map((p) => ({
@@ -323,13 +335,17 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
           notes: notes.trim() || null,
           editReason: editReason.trim(),
           refreshCostFromProduct,
-          items: lines.map((l) => ({
-            productId: l.productId,
-            unitId: l.unitId,
-            quantity: Number(l.quantity).toFixed(2),
-            unitPrice: Number(l.unitPrice).toFixed(2),
-            discount: Number(l.discount || 0).toFixed(2),
-          })),
+          items: lines.map((l) => {
+            const prod = productMap.get(l.productId);
+            const allowDec = prod?.allowDecimalQuantity !== false;
+            return {
+              productId: l.productId,
+              unitId: l.unitId,
+              quantity: allowDec ? Number(l.quantity).toFixed(2) : String(Math.round(Number(l.quantity))),
+              unitPrice: Number(l.unitPrice).toFixed(2),
+              discount: Number(l.discount || 0).toFixed(2),
+            };
+          }),
           payments: validPayments,
         }),
       });
@@ -501,8 +517,8 @@ export function EditSaleModal({ sale, onClose, onSaved }: EditSaleModalProps) {
                       <td className="px-2 py-2 text-right">
                         <input
                           type="number"
-                          step="0.01"
-                          min="0.01"
+                          step={line.product?.allowDecimalQuantity === false ? '1' : '0.01'}
+                          min={line.product?.allowDecimalQuantity === false ? '1' : '0.01'}
                           required
                           value={line.quantity}
                           onChange={(e) =>

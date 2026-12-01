@@ -3,7 +3,7 @@ import { ArrowLeftRight, CheckCircle2, History, SlidersHorizontal } from 'lucide
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { Modal } from '../components/ui/Modal';
-import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
+import { formatDateTime, formatMoney, formatProductQty, formatQty, isWholeNumberQty } from '../utils/formatters';
 import { ProductHistoryModal } from './ProductHistoryModal';
 import { ProductStockHistoryPanel } from './ProductStockHistoryPanel';
 import type { InventoryBalanceRow, Product } from '../types/hims';
@@ -106,6 +106,8 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
   const canTransfer = hasPermission('inventory:transfer');
 
   const selectedAdjProduct = products.find((p) => p.id === adjProductId);
+  const allowAdjDecimals = selectedAdjProduct?.allowDecimalQuantity !== false;
+  const selectedTrfProduct = products.find((p) => p.id === trfProductId);
   const selectedAdjUnit = selectedAdjProduct?.baseUnit?.code || 'PCS';
   const effectiveAdjBranchId = adjBranchId || activeBranchId;
   const selectedAdjBalance =
@@ -129,6 +131,10 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
     e.preventDefault();
     if (!hasValidAdjInput) {
       showToast('Enter a valid numeric quantity.', 'error');
+      return;
+    }
+    if (selectedAdjProduct?.allowDecimalQuantity === false && !isWholeNumberQty(adjQty)) {
+      showToast(`"${selectedAdjProduct.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
       return;
     }
     if (adjType === 'adjustment' && parsedAdjInput === 0) {
@@ -158,6 +164,10 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (selectedTrfProduct?.allowDecimalQuantity === false && !isWholeNumberQty(trfQty)) {
+      showToast(`"${selectedTrfProduct.name}" does not allow decimal quantities. Enter a whole number.`, 'error');
+      return;
+    }
     try {
       await apiFetch('/inventory/transfers', {
         method: 'POST',
@@ -590,7 +600,7 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             <div className="flex items-center justify-between">
               <span className="text-slate-600">Current Stock On Hand</span>
               <span className="font-mono font-semibold text-slate-900">
-                {formatQty(currentAdjStock, 2)} {selectedAdjUnit}
+                {formatProductQty(currentAdjStock, allowAdjDecimals)} {selectedAdjUnit}
               </span>
             </div>
             <div className="flex items-center justify-between">
@@ -606,11 +616,11 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
                         : 'text-slate-800'
                 }`}
               >
-                {formatQty(computedAdjNewStock, 2)} {selectedAdjUnit}
+                {formatProductQty(computedAdjNewStock, allowAdjDecimals)} {selectedAdjUnit}
                 {computedAdjDelta !== 0 && (
                   <span className="ml-1.5 font-normal">
                     ({computedAdjDelta > 0 ? '+' : ''}
-                    {formatQty(computedAdjDelta, 2)})
+                    {formatProductQty(computedAdjDelta, allowAdjDecimals)})
                   </span>
                 )}
               </span>
@@ -627,7 +637,7 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             </label>
             <input
               type="number"
-              step="0.01"
+              step={allowAdjDecimals ? '0.01' : '1'}
               required
               placeholder={adjType === 'adjustment' ? 'e.g. 17 to add, -5 to deduct' : '0'}
               value={adjQty}
@@ -636,7 +646,7 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             />
             {adjType === 'adjustment' && (
               <p className="mt-1 text-[11px] text-slate-500">
-                Current stock ({formatQty(currentAdjStock, 2)} {selectedAdjUnit}) is kept intact — enter only the difference.
+                Current stock ({formatProductQty(currentAdjStock, allowAdjDecimals)} {selectedAdjUnit}) is kept intact — enter only the difference.
               </p>
             )}
           </div>
@@ -730,8 +740,8 @@ export function InventoryView({ initialTab = 'balances' }: { initialTab?: 'balan
             <label className="block text-xs font-medium text-slate-700 mb-1">Quantity (Base Units)</label>
             <input
               type="number"
-              step="0.01"
-              min="0.01"
+              step={selectedTrfProduct?.allowDecimalQuantity === false ? '1' : '0.01'}
+              min={selectedTrfProduct?.allowDecimalQuantity === false ? '1' : '0.01'}
               required
               value={trfQty}
               onChange={(e) => setTrfQty(e.target.value)}

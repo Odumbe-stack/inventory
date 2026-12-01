@@ -24,7 +24,7 @@ import {
   unitsOfMeasure,
   users,
 } from '../../db/schema.ts';
-import { fromCents, fromMilli, multiplyQtyByFactor, toCents, toMilli } from '../decimal.ts';
+import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, toCents, toMilli } from '../decimal.ts';
 import { parseProductFile } from '../importParser.ts';
 import { detectImageMimeType, fetchProductImageWithAi } from '../aiImageFetcher.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
@@ -542,6 +542,7 @@ catalogueAndInventoryRouter.post(
         purchaseCost,
         sellingPrice,
         taxable = true,
+        allowDecimalQuantity = true,
         reorderThreshold = '10',
         imageUrl,
         altUnits = [],
@@ -552,12 +553,28 @@ catalogueAndInventoryRouter.post(
         return res.status(400).json({ error: 'SKU, product name, and base unit are required.' });
       }
 
+      const allowDecimals = allowDecimalQuantity !== false;
       const costCents = toCents(purchaseCost);
       const priceCents = toCents(sellingPrice);
       const reorderMilli = toMilli(reorderThreshold);
 
       if (costCents < 0 || priceCents < 0 || reorderMilli < 0) {
         return res.status(422).json({ error: 'Costs, prices, and thresholds cannot be negative.' });
+      }
+      if (!allowDecimals && !isWholeMilli(reorderMilli)) {
+        return res.status(422).json({
+          error: `"${name.trim()}" does not allow decimal quantities. Reorder threshold must be a whole number.`,
+        });
+      }
+      if (!allowDecimals && Array.isArray(openingStock)) {
+        for (const o of openingStock) {
+          const openMilli = Math.max(0, toMilli(o?.quantity));
+          if (openMilli > 0 && !isWholeMilli(openMilli)) {
+            return res.status(422).json({
+              error: `"${name.trim()}" does not allow decimal quantities. Opening stock must be a whole number.`,
+            });
+          }
+        }
       }
 
       const safeImageUrl = sanitizeImageUrl(imageUrl);
@@ -609,6 +626,7 @@ catalogueAndInventoryRouter.post(
             purchaseCost: fromCents(costCents),
             sellingPrice: fromCents(priceCents),
             taxable: Boolean(taxable),
+            allowDecimalQuantity: allowDecimals,
             reorderThreshold: fromMilli(reorderMilli),
             imageUrl: safeImageUrl,
           })
@@ -682,7 +700,12 @@ catalogueAndInventoryRouter.post(
           action: 'PRODUCT_CREATED',
           entityType: 'product',
           entityId: prod.id,
-          summary: { sku: prod.sku, name: prod.name, sellingPrice: prod.sellingPrice },
+          summary: {
+            sku: prod.sku,
+            name: prod.name,
+            sellingPrice: prod.sellingPrice,
+            allowDecimalQuantity: prod.allowDecimalQuantity,
+          },
         });
 
         return prod;
@@ -732,11 +755,27 @@ catalogueAndInventoryRouter.patch(
         purchaseCost,
         sellingPrice,
         taxable,
+        allowDecimalQuantity,
         reorderThreshold,
         imageUrl,
         isArchived,
         altUnits,
       } = req.body;
+
+      const nextAllowDecimal =
+        typeof allowDecimalQuantity === 'boolean' ? allowDecimalQuantity : existing.allowDecimalQuantity;
+
+      if (reorderThreshold !== undefined) {
+        const nextReorderMilli = toMilli(reorderThreshold);
+        if (nextReorderMilli < 0) {
+          return res.status(422).json({ error: 'Reorder threshold cannot be negative.' });
+        }
+        if (!nextAllowDecimal && !isWholeMilli(nextReorderMilli)) {
+          return res.status(422).json({
+            error: `"${name?.trim() || existing.name}" does not allow decimal quantities. Reorder threshold must be a whole number.`,
+          });
+        }
+      }
 
       const nextBaseUnitId =
         typeof baseUnitId === 'string' && baseUnitId.trim() ? baseUnitId.trim() : existing.baseUnitId;
@@ -814,6 +853,7 @@ catalogueAndInventoryRouter.patch(
             purchaseCost: purchaseCost !== undefined ? fromCents(toCents(purchaseCost)) : existing.purchaseCost,
             sellingPrice: nextPrice,
             taxable: typeof taxable === 'boolean' ? taxable : existing.taxable,
+            allowDecimalQuantity: nextAllowDecimal,
             reorderThreshold:
               reorderThreshold !== undefined ? fromMilli(toMilli(reorderThreshold)) : existing.reorderThreshold,
             imageUrl: nextImageUrl,
@@ -978,6 +1018,7 @@ catalogueAndInventoryRouter.patch(
             newCost: prod.purchaseCost,
             previousPrice: existing.sellingPrice,
             newPrice: prod.sellingPrice,
+            allowDecimalQuantity: prod.allowDecimalQuantity,
             isArchived: prod.isArchived,
           },
         });
@@ -1066,6 +1107,9 @@ catalogueAndInventoryRouter.post(
 
           const currentMilli = bal ? toMilli(bal.quantity) : 0;
           const inputMilli = toMilli(rawQty);
+          if (!prod.allowDecimalQuantity && !isWholeMilli(inputMilli)) {
+            throw new Error('DECIMAL_QTY_DISALLOWED');
+          }
           const deltaMilli = mode === 'adjust' ? inputMilli : inputMilli - currentMilli;
           const targetMilli = mode === 'adjust' ? currentMilli + deltaMilli : inputMilli;
 
@@ -1181,6 +1225,11 @@ catalogueAndInventoryRouter.post(
       }
       if (msg === 'INVALID_QUANTITY') {
         return res.status(422).json({ error: 'Enter a valid numeric stock quantity.' });
+      }
+      if (msg === 'DECIMAL_QTY_DISALLOWED') {
+        return res.status(422).json({
+          error: 'This product does not allow decimal quantities. Enter a whole number.',
+        });
       }
       if (msg === 'NEGATIVE_STOCK_DISALLOWED') {
         return res.status(409).json({ error: 'Stock cannot go below zero under current business policy.' });
@@ -1376,6 +1425,19 @@ catalogueAndInventoryRouter.post(
           const categoryId = await ensureCategory(String(raw.category || ''));
           const baseUnitId = await ensureUnit(String(raw.baseUnitCode || 'PCS'), String(raw.baseUnitName || ''));
           const existing = prodBySku.get(sku);
+          const allowDecimals =
+            typeof raw.allowDecimalQuantity === 'boolean'
+              ? raw.allowDecimalQuantity
+              : existing
+                ? existing.allowDecimalQuantity
+                : true;
+
+          if (
+            !allowDecimals &&
+            (!isWholeMilli(reorderMilli) || (openMilli > 0 && !isWholeMilli(openMilli)))
+          ) {
+            throw new Error(`DECIMAL_QTY_DISALLOWED:${name}`);
+          }
 
           const altCode = String(raw.altUnitCode || '').trim().toUpperCase();
           const altFactorMilli = toMilli(raw.altUnitFactor ?? 0);
@@ -1398,6 +1460,7 @@ catalogueAndInventoryRouter.post(
                 sellingPrice: fromCents(priceCents),
                 reorderThreshold: fromMilli(reorderMilli),
                 taxable: typeof raw.taxable === 'boolean' ? raw.taxable : existing.taxable,
+                allowDecimalQuantity: allowDecimals,
               })
               .where(and(eq(products.id, existing.id), eq(products.tenantId, tenantId)));
 
@@ -1470,6 +1533,7 @@ catalogueAndInventoryRouter.post(
               purchaseCost: fromCents(costCents),
               sellingPrice: fromCents(priceCents),
               taxable: typeof raw.taxable === 'boolean' ? raw.taxable : true,
+              allowDecimalQuantity: allowDecimals,
               reorderThreshold: fromMilli(reorderMilli),
             })
             .returning();
@@ -1577,7 +1641,13 @@ catalogueAndInventoryRouter.post(
       });
 
       res.status(201).json({ data: result });
-    } catch (err) {
+    } catch (err: unknown) {
+      const msg = (err as Error)?.message || '';
+      if (msg.startsWith('DECIMAL_QTY_DISALLOWED:')) {
+        return res.status(422).json({
+          error: `"${msg.split(':')[1]}" does not allow decimal quantities. Opening stock and reorder threshold must be whole numbers.`,
+        });
+      }
       console.error('Error committing imported products:', err);
       res.status(500).json({ error: 'Failed to import products.' });
     }
@@ -2005,6 +2075,7 @@ catalogueAndInventoryRouter.get(
             sellingPrice: prod.sellingPrice,
             reorderThreshold: prod.reorderThreshold,
             taxable: prod.taxable,
+            allowDecimalQuantity: prod.allowDecimalQuantity,
             isArchived: prod.isArchived,
             createdAt: prod.createdAt.toISOString(),
           },
@@ -2229,6 +2300,9 @@ catalogueAndInventoryRouter.post(
 
         const currentMilli = toMilli(bal.quantity);
         const inputMilli = toMilli(quantity);
+        if (!prod.allowDecimalQuantity && !isWholeMilli(inputMilli)) {
+          throw new Error('DECIMAL_QTY_DISALLOWED');
+        }
         let deltaMilli = inputMilli;
         let damagedDeltaMilli = 0;
         let movementType = 'adjustment';
@@ -2305,6 +2379,11 @@ catalogueAndInventoryRouter.post(
       if (msg === 'NEGATIVE_STOCK_DISALLOWED') {
         return res.status(409).json({ error: 'Adjustment would result in negative stock, which is disabled by business policy.' });
       }
+      if (msg === 'DECIMAL_QTY_DISALLOWED') {
+        return res.status(422).json({
+          error: 'This product does not allow decimal quantities. Enter a whole number.',
+        });
+      }
       if (msg === 'NEGATIVE_COUNT' || msg === 'INVALID_DAMAGE_QTY' || msg === 'ZERO_ADJUSTMENT') {
         return res.status(422).json({
           error:
@@ -2380,6 +2459,19 @@ catalogueAndInventoryRouter.post(
       const toBranch = await verifyBranchBelongsToTenant(tenantId, toBranchId);
       if (!fromBranch || !toBranch) {
         return res.status(404).json({ error: 'Branch not found.' });
+      }
+
+      const [prod] = await db
+        .select()
+        .from(products)
+        .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)));
+      if (!prod) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+      if (!prod.allowDecimalQuantity && !isWholeMilli(qtyMilli)) {
+        return res.status(422).json({
+          error: `"${prod.name}" does not allow decimal quantities. Transfer quantity must be a whole number.`,
+        });
       }
 
       const created = await db.transaction(async (tx) => {

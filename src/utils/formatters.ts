@@ -16,6 +16,30 @@ export function formatQty(qty: string | number | null | undefined, _precision = 
   });
 }
 
+export function formatProductQty(
+  qty: string | number | null | undefined,
+  allowDecimalQuantity = true
+): string {
+  const num = Number(qty ?? 0);
+  if (Number.isNaN(num)) return allowDecimalQuantity ? '0.00' : '0';
+  if (!allowDecimalQuantity) {
+    return num.toLocaleString('en-US', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    });
+  }
+  return num.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export function isWholeNumberQty(val: string | number | null | undefined): boolean {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return false;
+  return Math.abs(Math.round(num * 1000)) % 1000 === 0;
+}
+
 export function formatDateTime(iso: string | Date | null | undefined, timezone = 'Africa/Nairobi'): string {
   if (!iso) return '-';
   try {

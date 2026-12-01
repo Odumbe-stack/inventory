@@ -11,6 +11,7 @@ import {
 import { Modal } from '../components/ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { isWholeNumberQty } from '../utils/formatters';
 import type { ImportedProductCandidate, ImportParseResponse } from '../types/hims';
 
 interface ProductImportModalProps {
@@ -140,6 +141,19 @@ export function ProductImportModal({ open, onClose, onImported }: ProductImportM
   const handleCommit = async () => {
     if (selectedRows.length === 0) {
       showToast('Select at least one valid product row with SKU and Name.', 'error');
+      return;
+    }
+
+    const invalidWholeRow = selectedRows.find(
+      (r) =>
+        r.allowDecimalQuantity === false &&
+        (!isWholeNumberQty(r.reorderThreshold || '0') || !isWholeNumberQty(r.openingStock || '0'))
+    );
+    if (invalidWholeRow) {
+      showToast(
+        `"${invalidWholeRow.name}" has decimal quantities disabled. Reorder and Open Qty must be whole numbers.`,
+        'error'
+      );
       return;
     }
 
@@ -364,6 +378,7 @@ export function ProductImportModal({ open, onClose, onImported }: ProductImportM
                   <th className="px-2.5 py-2.5 font-medium w-20">Unit</th>
                   <th className="px-2.5 py-2.5 font-medium w-24 text-right">Cost ({currency})</th>
                   <th className="px-2.5 py-2.5 font-medium w-24 text-right">Price ({currency})</th>
+                  <th className="px-2.5 py-2.5 font-medium w-16 text-center" title="Allow decimal quantities">Decimals</th>
                   <th className="px-2.5 py-2.5 font-medium w-20 text-right">Reorder</th>
                   <th className="px-2.5 py-2.5 font-medium w-20 text-right">Open Qty</th>
                   <th className="px-2.5 py-2.5 w-10"></th>
@@ -449,10 +464,21 @@ export function ProductImportModal({ open, onClose, onImported }: ProductImportM
                         className="w-full border border-slate-300 rounded px-2 py-1 text-xs font-mono text-right"
                       />
                     </td>
+                    <td className="px-2.5 py-2 text-center">
+                      <input
+                        type="checkbox"
+                        checked={row.allowDecimalQuantity !== false}
+                        onChange={(e) =>
+                          updateRow(row.rowId, { allowDecimalQuantity: e.target.checked })
+                        }
+                        aria-label={`Allow decimal quantities for ${row.name}`}
+                        className="rounded border-slate-300 text-teal-700"
+                      />
+                    </td>
                     <td className="px-2.5 py-2">
                       <input
                         type="number"
-                        step="0.01"
+                        step={row.allowDecimalQuantity === false ? '1' : '0.01'}
                         min="0"
                         value={row.reorderThreshold}
                         onChange={(e) => updateRow(row.rowId, { reorderThreshold: e.target.value })}
@@ -462,7 +488,7 @@ export function ProductImportModal({ open, onClose, onImported }: ProductImportM
                     <td className="px-2.5 py-2">
                       <input
                         type="number"
-                        step="0.01"
+                        step={row.allowDecimalQuantity === false ? '1' : '0.01'}
                         min="0"
                         value={row.openingStock}
                         onChange={(e) => updateRow(row.rowId, { openingStock: e.target.value })}

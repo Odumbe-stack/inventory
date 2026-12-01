@@ -50,3 +50,7 @@ export function multiplyQtyByFactor(qtyMilli: number, factorMilli: number): numb
   // (qtyMilli / 1000) * (factorMilli / 1000) * 1000 -> rounded to nearest milli-unit
   return Math.round((qtyMilli * factorMilli) / 1000);
 }
+
+export function isWholeMilli(milli: number): boolean {
+  return Math.abs(milli) % 1000 === 0;
+}

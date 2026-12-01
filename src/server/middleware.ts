@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { and, eq, ne } from 'drizzle-orm';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
-import { db } from '../db/index.ts';
+import { db, ensureSchemaUpgrades } from '../db/index.ts';
 import { auditLogs, branches, tenantUsers, tenants, users } from '../db/schema.ts';
 import { PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from './rbac.ts';
 
@@ -116,6 +116,7 @@ export async function requireTenantContext(req: AuthRequest, res: Response, next
   }
 
   try {
+    await ensureSchemaUpgrades();
     const requestedTenantId = req.headers['x-tenant-id'] as string | undefined;
 
     // Fetch all active memberships for this user (by userId or email)
