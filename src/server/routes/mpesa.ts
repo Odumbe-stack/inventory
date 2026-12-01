@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
-import { branches } from '../../db/schema.ts';
+import { branches, sales } from '../../db/schema.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
@@ -250,8 +250,8 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     const intent = intentResult.rows[0];
 
     if (intent.sale_id) {
-      const [existingSale] = await db.select().from((await import('../../db/schema.ts')).sales)
-        .where(and(eq((await import('../../db/schema.ts')).sales.id, intent.sale_id), eq((await import('../../db/schema.ts')).sales.tenantId, req.tenant!.id)));
+      const [existingSale] = await db.select().from(sales)
+        .where(and(eq(sales.id, intent.sale_id), eq(sales.tenantId, req.tenant!.id)));
       if (!existingSale) return res.status(409).json({ error: 'Payment is linked to a sale that could not be loaded.' });
       return res.json({ data: existingSale, alreadyCompleted: true });
     }
@@ -296,13 +296,13 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
       const locked = (lockedResult as unknown as { rows: Array<Record<string, any>> }).rows?.[0];
       if (!locked) throw new Error('PAYMENT_INTENT_NOT_FOUND');
       if (locked.sale_id) {
-        const [sale] = await tx.select().from((await import('../../db/schema.ts')).sales)
-          .where(eq((await import('../../db/schema.ts')).sales.id, locked.sale_id));
+        const [sale] = await tx.select().from(sales)
+          .where(and(eq(sales.id, locked.sale_id), eq(sales.tenantId, req.tenant!.id)));
         return { sale, alreadyCompleted: true };
       }
       if (locked.status !== 'succeeded' || Number(locked.result_code) !== 0) throw new Error('PAYMENT_NOT_CONFIRMED');
 
-      const [sale] = await executeSaleInTransaction(tx, {
+      const sale = await executeSaleInTransaction(tx, {
         tenant: req.tenant!,
         branch,
         actorUser: req.dbUser!,
@@ -316,7 +316,7 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
         invoiceDiscount: checkout.invoiceDiscount || '0.00',
         notes: checkout.notes || null,
         idempotencyKey: 'mpesa:' + checkoutRequestId,
-      }).then((result: any) => [result] as any);
+      });
 
       await tx.execute(sql`UPDATE mpesa_payment_intents
         SET sale_id = ${sale.id}, status = 'succeeded', mpesa_receipt_number = ${receipt}, updated_at = now()
