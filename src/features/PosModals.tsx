@@ -271,17 +271,17 @@ export function PosCheckoutModal({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {mode === 'mpesa' ? 'M-Pesa Code / Phone' : 'Card Approval Ref'}
+                {mode === 'mpesa' ? 'Safaricom Phone Number' : 'Card Approval Ref'}
               </label>
               <input
-                type="text"
+                type={mode === 'mpesa' ? 'tel' : 'text'}
                 autoFocus
-                placeholder={mode === 'mpesa' ? 'e.g. SL84K92P1M' : 'e.g. AUTH-4920'}
+                placeholder={mode === 'mpesa' ? '0712345678' : 'e.g. AUTH-4920'}
                 value={payments[0].providerReference}
                 onChange={(e) =>
                   onChangePayments([{ ...payments[0], providerReference: e.target.value }])
                 }
-                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono uppercase"
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
               />
             </div>
           </div>
