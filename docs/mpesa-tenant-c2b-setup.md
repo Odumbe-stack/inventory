@@ -48,4 +48,8 @@ The backend and POS workflow now include encrypted tenant configuration, tenant-
 
 Cashiers can open the receipt picker during checkout, select an available confirmed Paybill receipt, and apply it as an M-Pesa payment line. The server locks the incoming receipt row, checks tenant ownership and exact amount, creates the sale through the shared sale engine, and marks the receipt used in the same database transaction. The request also carries a checkout idempotency key so a retried request cannot create a second sale. The standard POS sale endpoint rejects manually typed M-Pesa references; M-Pesa sales must go through the confirmed STK Push or Paybill allocation paths.
 
+STK Push configuration is independent of C2B callback registration: saving a tenant's Daraja credentials and passkey is sufficient for STK Push. C2B incoming-payment ingestion remains disabled until Safaricom accepts callback registration for that tenant's shortcode.
+
+The automated Paybill allocation validation suite currently contains 10 passing tests covering exact amount matching, split tender, duplicate/manual payment-line rejection, malformed amounts, safe integer bounds, and cash-change coverage for overpayments. GitHub Actions also completed the Vite production build successfully. These are unit/build checks, not a live Safaricom or database integration test.
+
 Still outstanding before Production: automated integration/concurrency tests, review of the migration against the target database, migration execution, configuration of platform callback secrets and URLs, Safaricom approval and live callback registration, and a controlled live reconciliation test.
