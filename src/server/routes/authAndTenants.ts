@@ -25,7 +25,12 @@ export const authAndTenantsRouter = Router();
 // GET /api/v1/auth/config - Public browser Supabase Auth configuration (never returns service role key)
 authAndTenantsRouter.get('/auth/config', (_req, res) => {
   const urlCandidates = [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL];
-  const keyCandidates = [process.env.SUPABASE_ANON_KEY, process.env.VITE_SUPABASE_ANON_KEY];
+  const keyCandidates = [
+    process.env.SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+  ];
 
   const supabaseUrl =
     urlCandidates
@@ -42,7 +47,7 @@ authAndTenantsRouter.get('/auth/config', (_req, res) => {
   const supabaseAnonKey =
     keyCandidates
       .map((v) => (v || '').trim())
-      .find((v) => Boolean(v) && !/\s/.test(v) && !v.includes('=')) || '';
+      .find((v) => Boolean(v) && !/\s/.test(v)) || '';
 
   res.json({
     data: {
