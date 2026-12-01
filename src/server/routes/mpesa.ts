@@ -49,6 +49,19 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     const phone = normalizePhone(req.body?.phoneNumber);
     const amount = Number(req.body?.amount);
     const branchId = req.body?.branchId;
+    const checkout = req.body?.checkout;
+    if (checkout !== undefined) {
+      if (!checkout || typeof checkout !== 'object' || !Array.isArray(checkout.items) || checkout.items.length === 0 || !Array.isArray(checkout.payments) || checkout.payments.length === 0) {
+        return res.status(400).json({ error: 'A complete POS checkout (items and payment lines) is required.' });
+      }
+      const mpesaLines = checkout.payments.filter((payment: any) => payment?.method === 'mpesa');
+      if (mpesaLines.length !== 1 || Math.round(Number(mpesaLines[0].amount) * 100) !== amount * 100) {
+        return res.status(400).json({ error: 'The M-Pesa tender must appear exactly once and match the STK Push amount.' });
+      }
+      if (checkout.payments.some((payment: any) => !payment || !['cash','mpesa','card','bank_transfer','credit'].includes(payment.method) || !Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0)) {
+        return res.status(400).json({ error: 'Checkout contains an invalid payment line.' });
+      }
+    }
     if (!phone) return res.status(400).json({ error: 'Enter a valid Kenyan Safaricom number, e.g. 0712345678.' });
     if (!Number.isSafeInteger(amount) || amount < 1) return res.status(400).json({ error: 'STK Push amount must be a whole KSh amount of at least 1.' });
     if (typeof branchId !== 'string') return res.status(400).json({ error: 'A branch is required.' });
@@ -84,9 +97,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
       return res.status(502).json({ error: result.ResponseDescription || 'Daraja did not accept the STK Push request.' });
     }
     await pool.query(
-      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending')`,
-      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null]
+      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, checkout_payload, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending')`,
+      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null, checkout ? JSON.stringify(checkout) : null]
     );
     return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
   } catch (error) {
