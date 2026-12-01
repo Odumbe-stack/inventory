@@ -19,7 +19,7 @@ jobs:
         with:
           bun-version: latest
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install
       - name: Run Paybill allocation tests
         run: bun run test
       - name: Build frontend
