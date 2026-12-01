@@ -1675,8 +1675,13 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         onChangeNotes={setNotes}
         payments={payments}
         onChangePayments={(action) => {
-          setPayments(action);
-          setSelectedIncomingPayment(null);
+          const nextPayments = typeof action === 'function' ? action(payments) : action;
+          const previousMpesaLines = payments.filter((payment) => payment.method === 'mpesa');
+          const nextMpesaLines = nextPayments.filter((payment) => payment.method === 'mpesa');
+          if (JSON.stringify(previousMpesaLines) !== JSON.stringify(nextMpesaLines)) {
+            setSelectedIncomingPayment(null);
+          }
+          setPayments(nextPayments);
         }}
         submitting={submitting}
         onConfirmSale={handleConfirmSale}
