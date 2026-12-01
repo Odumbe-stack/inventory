@@ -155,6 +155,27 @@ export function downloadReceiptPdf(
   const center = 40;
   let y = 9;
 
+  // Faint business seal watermark, drawn first so receipt content remains crisp above it.
+  const stampName = (activeTenant.name || activeTenant.receiptHeader || 'STORE').toUpperCase();
+  const stampParts = stampName.trim().split(/\\s+/).filter(Boolean);
+  const stampInitials = stampParts.length > 1
+    ? `${stampParts[0][0]}${stampParts[1][0]}`
+    : (stampParts[0] || 'S').slice(0, 2);
+  const stampY = Math.min(pageHeight - 35, Math.max(75, pageHeight * 0.56));
+  doc.setDrawColor(235, 235, 235);
+  doc.setLineWidth(0.7);
+  doc.circle(center, stampY, 17, 'S');
+  doc.setLineWidth(0.35);
+  doc.circle(center, stampY, 14.5, 'S');
+  doc.setTextColor(235, 235, 235);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(19);
+  doc.text(stampInitials, center, stampY + 2, { align: 'center' });
+  doc.setFontSize(4.5);
+  doc.text(doc.splitTextToSize(stampName, 25), center, stampY + 7, { align: 'center' });
+  doc.setFontSize(4);
+  doc.text('OFFICIAL RECEIPT', center, stampY + 10, { align: 'center' });
+
   // Clean thermal receipt: keep the paper uncluttered and easy to read.
   // Restore crisp ink for receipt foreground
   doc.setTextColor(15, 23, 42);
