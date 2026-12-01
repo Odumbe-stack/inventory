@@ -78,7 +78,7 @@ async function getAccessToken(cfg: ReturnType<typeof darajaConfig>) {
 
 mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
   try {
-    const cfg = darajaConfig();
+    const cfg = await tenantDarajaConfig(req.tenant!.id);
     const phone = normalizePhone(req.body?.phoneNumber);
     const amount = Number(req.body?.amount);
     const branchId = req.body?.branchId;
@@ -131,7 +131,7 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
         BusinessShortCode: cfg.shortcode,
         Password: password,
         Timestamp: timestamp,
-        TransactionType: process.env.DARAJA_TRANSACTION_TYPE || 'CustomerPayBillOnline',
+        TransactionType: cfg.transactionType,
         Amount: amount,
         PartyA: phone,
         PartyB: cfg.shortcode,
@@ -611,7 +611,7 @@ mpesaRouter.get('/mpesa/incoming-transactions', requireAuth, requireTenantContex
 mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
   try {
     const callbackUrl = process.env.DARAJA_C2B_CONFIRMATION_URL || '';
-    const validationUrl = process.env.DARAJA_C2B_VALIDATION_URL || callbackUrl;
+    const validationUrl = process.env.DARAJA_C2B_VALIDATION_URL || callbackUrl.replace(/confirmation$/, 'validation');
     for (const value of [callbackUrl, validationUrl]) {
       const parsed = new URL(value);
       if (parsed.protocol !== 'https:' || /mpesa|safaricom|exe|cmd|sql|query/i.test(parsed.pathname)) {
@@ -676,3 +676,30 @@ mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requi
 mpesaRouter.post('/payments/c2b/validation', async (_req, res) => {
   return res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted.' });
 });
+
+
+async function tenantDarajaConfig(tenantId: string) {
+  const result = await pool.query(
+    `SELECT business_shortcode, environment, consumer_key_encrypted,
+            consumer_secret_encrypted, passkey_encrypted, transaction_type,
+            account_type, is_active
+     FROM mpesa_tenant_configs WHERE tenant_id = $1 LIMIT 1`,
+    [tenantId]
+  );
+  const config = result.rows[0];
+  if (!config || !config.is_active) {
+    throw new Error('This business has not completed its own Paybill/Daraja setup.');
+  }
+  if (!config.passkey_encrypted) throw new Error('This business has not configured its STK Push passkey.');
+  const callbackUrl = process.env.DARAJA_CALLBACK_URL || '';
+  if (!callbackUrl.startsWith('https://')) throw new Error('DARAJA_CALLBACK_URL must be a public HTTPS URL.');
+  return {
+    base: tenantDarajaBase(config.environment),
+    shortcode: config.business_shortcode,
+    callbackUrl,
+    key: decryptMpesaSecret(config.consumer_key_encrypted),
+    secret: decryptMpesaSecret(config.consumer_secret_encrypted),
+    passkey: decryptMpesaSecret(config.passkey_encrypted),
+    transactionType: config.transaction_type || (config.account_type === 'till' ? 'CustomerBuyGoodsOnline' : 'CustomerPayBillOnline'),
+  };
+}
