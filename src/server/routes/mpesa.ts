@@ -529,6 +529,13 @@ mpesaRouter.get('/mpesa/business-config', requireAuth, requireTenantContext, req
 // shortcode mapping, never from untrusted callback-supplied tenant fields.
 mpesaRouter.post('/payments/c2b/confirmation', async (req, res) => {
   try {
+    const expectedToken = process.env.DARAJA_C2B_CALLBACK_TOKEN || '';
+    const suppliedToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const expected = Buffer.from(expectedToken);
+    const supplied = Buffer.from(suppliedToken);
+    if (expected.length < 32 || supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
+      return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback authentication failed.' });
+    }
     const payload = req.body || {};
     const shortcode = String(payload.BusinessShortCode || '').trim();
     const receipt = String(payload.TransID || '').trim().toUpperCase();
@@ -610,8 +617,17 @@ mpesaRouter.get('/mpesa/incoming-transactions', requireAuth, requireTenantContex
 // active callback destination at Safaricom.
 mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
   try {
-    const callbackUrl = process.env.DARAJA_C2B_CONFIRMATION_URL || '';
-    const validationUrl = process.env.DARAJA_C2B_VALIDATION_URL || callbackUrl.replace(/confirmation$/, 'validation');
+    const callbackToken = process.env.DARAJA_C2B_CALLBACK_TOKEN || '';
+    if (callbackToken.length < 32) return res.status(500).json({ error: 'Configure a strong DARAJA_C2B_CALLBACK_TOKEN (at least 32 characters).' });
+    const configuredConfirmationUrl = process.env.DARAJA_C2B_CONFIRMATION_URL || '';
+    const confirmation = new URL(configuredConfirmationUrl);
+    const configuredValidationUrl = process.env.DARAJA_C2B_VALIDATION_URL || '';
+    const validation = configuredValidationUrl ? new URL(configuredValidationUrl) : new URL(confirmation.toString());
+    if (!configuredValidationUrl) validation.pathname = validation.pathname.replace(/confirmation$/, 'validation');
+    confirmation.searchParams.set('token', callbackToken);
+    validation.searchParams.set('token', callbackToken);
+    const callbackUrl = confirmation.toString();
+    const validationUrl = validation.toString();
     for (const value of [callbackUrl, validationUrl]) {
       const parsed = new URL(value);
       if (parsed.protocol !== 'https:' || /mpesa|safaricom|exe|cmd|sql|query/i.test(parsed.pathname)) {
@@ -673,7 +689,14 @@ mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requi
 // The C2B validation callback is optional for standard automatic acceptance.
 // Keep it explicit and acknowledge the request; business-specific rules can be
 // added only after the owner configures the validation policy.
-mpesaRouter.post('/payments/c2b/validation', async (_req, res) => {
+mpesaRouter.post('/payments/c2b/validation', async (req, res) => {
+  const expectedToken = process.env.DARAJA_C2B_CALLBACK_TOKEN || '';
+  const suppliedToken = typeof req.query.token === 'string' ? req.query.token : '';
+  const expected = Buffer.from(expectedToken);
+  const supplied = Buffer.from(suppliedToken);
+  if (expected.length < 32 || supplied.length !== expected.length || !timingSafeEqual(expected, supplied)) {
+    return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback authentication failed.' });
+  }
   return res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted.' });
 });
 
