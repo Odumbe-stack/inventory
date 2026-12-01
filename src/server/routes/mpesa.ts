@@ -57,7 +57,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
     if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
 
     const accountReference = 'HIMS-' + Date.now().toString(36).toUpperCase();
-    const timestamp = new Date().toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).replace(/\\D/g, '');
+    const dateParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+    const part = (type: string) => dateParts.find((entry) => entry.type === type)?.value || '';
+    const timestamp = part('year') + part('month') + part('day') + part('hour') + part('minute') + part('second');
     const password = Buffer.from(cfg.shortcode + cfg.passkey + timestamp).toString('base64');
     const token = await getAccessToken(cfg);
     const response = await fetch(cfg.base + '/mpesa/stkpush/v1/processrequest', {
@@ -117,6 +119,6 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
   } catch (error) {
     console.error('[M-Pesa] Callback persistence failed:', error);
-    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
+    return res.status(500).json({ ResultCode: 1, ResultDesc: 'Callback persistence failed.' });
   }
 });
