@@ -7,6 +7,7 @@ import {
   Lock,
   Plus,
   Printer,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -18,6 +19,114 @@ import { formatDateTime, formatMoney, formatQty } from '../utils/formatters';
 import { fetchProductImageViaAi, uploadProductImage } from '../utils/imageUpload';
 import { downloadQuotationPdf, printElementById } from '../utils/printReceipt';
 import type { CashierShift, Category, Customer, NextShiftFloatInfo, Product, Sale, UnitOfMeasure } from '../types/hims';
+
+
+export interface IncomingMpesaTransaction {
+  id: string;
+  source: 'c2b_paybill' | 'c2b_till';
+  receiptNumber: string;
+  amount: string | number;
+  phoneNumber?: string | null;
+  accountReference?: string | null;
+  transactionTime?: string | null;
+  status: string;
+  branchId?: string | null;
+}
+
+interface MpesaTransactionPickerModalProps {
+  open: boolean;
+  onClose: () => void;
+  branchId: string;
+  currency: string;
+  apiFetch: <T>(path: string, opts?: RequestInit) => Promise<T>;
+  onSelect: (transaction: IncomingMpesaTransaction) => void;
+}
+
+export function MpesaTransactionPickerModal({
+  open, onClose, branchId, currency, apiFetch, onSelect,
+}: MpesaTransactionPickerModalProps) {
+  const [transactions, setTransactions] = useState<IncomingMpesaTransaction[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const loadTransactions = async () => {
+    if (!branchId) {
+      setError('Select a branch before loading incoming payments.');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    try {
+      const result = await apiFetch<{ data: IncomingMpesaTransaction[] }>(
+        `/mpesa/incoming-transactions?branchId=${encodeURIComponent(branchId)}&status=available`
+      );
+      setTransactions(result.data || []);
+    } catch (err) {
+      setError((err as Error)?.message || 'Unable to load incoming M-Pesa payments.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) loadTransactions();
+  }, [open, branchId]);
+
+  return (
+    <Modal open={open} onClose={onClose} title="Select Paybill Receipt" subtitle="Only confirmed, unused payments for this business are shown." maxWidth="max-w-2xl">
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="text-xs text-slate-500">Choose the customer's payment receipt to apply to this sale.</p>
+          <button type="button" onClick={loadTransactions} disabled={loading} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </div>
+        {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
+        {loading ? (
+          <div className="py-10 text-center text-sm text-slate-500">Loading confirmed payments...</div>
+        ) : transactions.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center">
+            <p className="text-sm font-semibold text-slate-700">No available Paybill receipts</p>
+            <p className="mt-1 text-xs text-slate-500">A payment will appear here after Safaricom confirms it.</p>
+          </div>
+        ) : (
+          <div className="max-h-[55vh] overflow-auto rounded-lg border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-3 py-2.5">Receipt</th>
+                  <th className="px-3 py-2.5">Account Ref.</th>
+                  <th className="px-3 py-2.5">Date / Time</th>
+                  <th className="px-3 py-2.5 text-right">Amount</th>
+                  <th className="px-3 py-2.5"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transactions.map((transaction) => (
+                  <tr key={transaction.id} className="hover:bg-teal-50/50">
+                    <td className="px-3 py-3">
+                      <div className="font-mono font-bold text-slate-900">{transaction.receiptNumber}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-500">{transaction.source === 'c2b_till' ? 'Buy Goods Till' : 'Paybill'}</div>
+                    </td>
+                    <td className="px-3 py-3">
+                      <div className="text-slate-700">{transaction.accountReference || '—'}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-500">{transaction.phoneNumber || 'Phone masked by Safaricom'}</div>
+                    </td>
+                    <td className="px-3 py-3 text-slate-600">{transaction.transactionTime ? new Date(transaction.transactionTime).toLocaleString() : '—'}</td>
+                    <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">{formatMoney(Number(transaction.amount), currency)}</td>
+                    <td className="px-3 py-3 text-right">
+                      <button type="button" onClick={() => onSelect(transaction)} className="rounded-lg bg-teal-700 px-3 py-2 font-semibold text-white hover:bg-teal-800">Select</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
 
 export interface PosCartLine {
   lineId: string;
@@ -82,6 +191,8 @@ interface CheckoutModalProps {
   onChangePayments: React.Dispatch<React.SetStateAction<PosPaymentLine[]>>;
   submitting: boolean;
   onConfirmSale: () => Promise<void>;
+  selectedIncomingPayment?: IncomingMpesaTransaction | null;
+  onChoosePaybillReceipt: () => void;
 }
 
 export function PosCheckoutModal({
@@ -107,6 +218,8 @@ export function PosCheckoutModal({
   onChangePayments,
   submitting,
   onConfirmSale,
+  selectedIncomingPayment,
+  onChoosePaybillReceipt,
 }: CheckoutModalProps) {
   const totalTendered = payments.reduce((acc, p) => acc + Math.max(0, Number(p.amount || 0)), 0);
   const change = Math.max(0, totalTendered - grandTotal);
@@ -271,19 +384,31 @@ export function PosCheckoutModal({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {mode === 'mpesa' ? 'M-Pesa Code / Phone' : 'Card Approval Ref'}
+                {mode === 'mpesa' ? (selectedIncomingPayment ? 'Selected Paybill Receipt' : 'Safaricom Phone Number') : 'Card Approval Ref'}
               </label>
-              <input
-                type="text"
-                autoFocus
-                placeholder={mode === 'mpesa' ? 'e.g. SL84K92P1M' : 'e.g. AUTH-4920'}
-                value={payments[0].providerReference}
-                onChange={(e) =>
-                  onChangePayments([{ ...payments[0], providerReference: e.target.value }])
-                }
-                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono uppercase"
-              />
+              {mode === 'mpesa' && selectedIncomingPayment ? (
+                <div className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2">
+                  <div className="font-mono text-sm font-bold text-teal-900">{selectedIncomingPayment.receiptNumber}</div>
+                  <div className="mt-0.5 text-[11px] text-teal-800">{formatMoney(Number(selectedIncomingPayment.amount), currency)} · confirmed Paybill payment</div>
+                </div>
+              ) : (
+                <input
+                  type={mode === 'mpesa' ? 'tel' : 'text'}
+                  autoFocus
+                  placeholder={mode === 'mpesa' ? '0712345678' : 'e.g. AUTH-4920'}
+                  value={payments[0].providerReference}
+                  onChange={(e) =>
+                    onChangePayments([{ ...payments[0], providerReference: e.target.value }])
+                  }
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm font-mono"
+                />
+              )}
             </div>
+            {mode === 'mpesa' && (
+              <button type="button" onClick={onChoosePaybillReceipt} className="text-xs font-semibold text-teal-700 hover:text-teal-900">
+                {selectedIncomingPayment ? 'Change Paybill receipt' : 'Or select a confirmed Paybill receipt'}
+              </button>
+            )}
           </div>
         )}
 
@@ -353,6 +478,13 @@ export function PosCheckoutModal({
                     className="w-full bg-white border border-slate-300 rounded-lg px-2 py-2 text-xs font-mono"
                   />
                 </div>
+                {p.method === 'mpesa' && (
+                  <div className="col-span-12 -mt-1">
+                    <button type="button" onClick={onChoosePaybillReceipt} className="text-[11px] font-semibold text-teal-700 hover:text-teal-900">
+                      {selectedIncomingPayment ? `Paybill receipt: ${selectedIncomingPayment.receiptNumber} · Change receipt` : 'Select confirmed Paybill receipt (or enter an STK phone number in Ref #)'}
+                    </button>
+                  </div>
+                )}
                 <div className="col-span-1 text-right">
                   {payments.length > 1 && (
                     <button

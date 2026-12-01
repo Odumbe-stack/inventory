@@ -35,6 +35,8 @@ import { formatMoney, formatQty } from '../utils/formatters';
 import {
   CalculatorModal,
   CheckoutMode,
+  IncomingMpesaTransaction,
+  MpesaTransactionPickerModal,
   PosCartLine,
   PosCheckoutModal,
   PosPaymentLine,
@@ -130,6 +132,8 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     open: false,
     mode: 'cash',
   });
+  const [paybillPickerOpen, setPaybillPickerOpen] = useState(false);
+  const [selectedIncomingPayment, setSelectedIncomingPayment] = useState<IncomingMpesaTransaction | null>(null);
   const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
   const [quickProductOpen, setQuickProductOpen] = useState(false);
   const [savedCartsOpen, setSavedCartsOpen] = useState(false);
@@ -420,6 +424,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     setNotes('');
     setSelectedCustomerId('');
     setPayments([{ id: crypto.randomUUID(), method: 'cash', amount: '', providerReference: '' }]);
+    setSelectedIncomingPayment(null);
   };
 
   const openCheckout = (mode: CheckoutMode) => {
@@ -482,25 +487,104 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ data: Sale }>('/sales', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idempotencyKey },
-        body: JSON.stringify({
-          branchId: activeBranchId,
-          customerId: selectedCustomerId || null,
-          invoiceDiscount: canDiscount ? Number(invoiceDiscount || 0).toFixed(2) : '0.00',
-          notes: notes.trim() || null,
-          items: cartSummary.computedLines.map((l) => ({
-            productId: l.product.id,
-            unitId: l.unitId,
-            quantity: Number(l.quantity || 0).toFixed(2),
-            unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
-            savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
-            discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
-          })),
-          payments: activePayments,
-        }),
-      });
+      const checkoutPayload = {
+        branchId: activeBranchId,
+        customerId: selectedCustomerId || null,
+        invoiceDiscount: canDiscount ? Number(invoiceDiscount || 0).toFixed(2) : '0.00',
+        notes: notes.trim() || null,
+        items: cartSummary.computedLines.map((l) => ({
+          productId: l.product.id,
+          unitId: l.unitId,
+          quantity: Number(l.quantity || 0).toFixed(2),
+          unitPrice: l.isMissingCatalogPrice ? l.unitPrice.toFixed(2) : undefined,
+          savePriceToCatalogue: Boolean(l.isMissingCatalogPrice && l.saveMissingPrice),
+          discount: canDiscount ? Number(l.discount || 0).toFixed(2) : '0.00',
+        })),
+        payments: activePayments,
+      };
+
+      const mpesaPayments = activePayments.filter((payment) => payment.method === 'mpesa');
+      if (mpesaPayments.length > 1) {
+        throw new Error('Use only one M-Pesa payment line per checkout.');
+      }
+      const mpesaPayment = mpesaPayments[0];
+      let res: { data: Sale };
+      if (mpesaPayment && selectedIncomingPayment) {
+        if (mpesaPayment.providerReference.trim()) {
+          throw new Error('Remove the manually entered M-Pesa reference and select the Paybill receipt again.');
+        }
+        const allocation = await apiFetch<{ data: Sale }>('/mpesa/complete-paybill-sale', {
+          method: 'POST',
+          body: JSON.stringify({
+            incomingTransactionId: selectedIncomingPayment.id,
+            allocationKey: idempotencyKey,
+            checkout: checkoutPayload,
+          }),
+        });
+        res = allocation;
+      } else if (mpesaPayment) {
+        const phoneNumber = payments.find((payment) => payment.method === 'mpesa' && Number(payment.amount) > 0)?.providerReference.trim();
+        const mpesaAmount = Number(mpesaPayment.amount);
+        if (!phoneNumber) throw new Error('Enter the Safaricom phone number for STK Push, or select a confirmed Paybill receipt.');
+        if (!Number.isSafeInteger(mpesaAmount) || mpesaAmount < 1) {
+          throw new Error('M-Pesa STK Push requires a whole KSh amount. Adjust the M-Pesa payment amount.');
+        }
+
+        const stk = await apiFetch<{ checkoutRequestId: string; customerMessage?: string }>('/mpesa/stk-push', {
+          method: 'POST',
+          body: JSON.stringify({
+            branchId: activeBranchId,
+            phoneNumber,
+            amount: mpesaAmount,
+            checkout: checkoutPayload,
+          }),
+        });
+        showToast(stk.customerMessage || 'STK Push sent. Ask the customer to enter their M-Pesa PIN.');
+
+        const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+        let finalized: { data: Sale } | null = null;
+        for (let attempt = 0; attempt < 36; attempt += 1) {
+          await wait(5000);
+          try {
+            await apiFetch('/mpesa/stk-query', {
+              method: 'POST',
+              body: JSON.stringify({ checkoutRequestId: stk.checkoutRequestId }),
+            });
+          } catch {
+            // A pending Daraja request can temporarily return a non-success query response.
+          }
+
+          const status = await apiFetch<{ data: { status: string; result_description?: string } }>(
+            `/mpesa/intents/${encodeURIComponent(stk.checkoutRequestId)}`
+          );
+          if (status.data.status === 'failed' || status.data.status === 'expired') {
+            throw new Error(status.data.result_description || 'M-Pesa payment was not completed.');
+          }
+          if (status.data.status === 'succeeded') {
+            try {
+              finalized = await apiFetch<{ data: Sale }>('/mpesa/complete-sale', {
+                method: 'POST',
+                body: JSON.stringify({ checkoutRequestId: stk.checkoutRequestId }),
+              });
+              break;
+            } catch (error) {
+              const message = (error as Error)?.message || '';
+              if (!message.toLowerCase().includes('callback')) throw error;
+              // Wait for Safaricom's callback metadata before posting inventory and sale.
+            }
+          }
+        }
+        if (!finalized) {
+          throw new Error('Payment is not yet fully confirmed. Check Recent M-Pesa / payment status before retrying; do not take another payment.');
+        }
+        res = finalized;
+      } else {
+        res = await apiFetch<{ data: Sale }>('/sales', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': idempotencyKey },
+          body: JSON.stringify(checkoutPayload),
+        });
+      }
 
       setCheckoutModal({ open: false, mode: 'cash' });
       setCompletedSale(res.data);
@@ -1570,7 +1654,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       <PosCheckoutModal
         open={checkoutModal.open}
         mode={checkoutModal.mode}
-        onClose={() => setCheckoutModal((prev) => ({ ...prev, open: false }))}
+        onClose={() => {
+          setCheckoutModal((prev) => ({ ...prev, open: false }));
+          setSelectedIncomingPayment(null);
+        }}
         currency={currency}
         grandTotal={cartSummary.grandTotal}
         subtotal={cartSummary.subtotal}
@@ -1587,9 +1674,45 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         notes={notes}
         onChangeNotes={setNotes}
         payments={payments}
-        onChangePayments={setPayments}
+        onChangePayments={(action) => {
+          const nextPayments = typeof action === 'function' ? action(payments) : action;
+          const previousMpesaLines = payments.filter((payment) => payment.method === 'mpesa');
+          const nextMpesaLines = nextPayments.filter((payment) => payment.method === 'mpesa');
+          if (JSON.stringify(previousMpesaLines) !== JSON.stringify(nextMpesaLines)) {
+            setSelectedIncomingPayment(null);
+          }
+          setPayments(nextPayments);
+        }}
         submitting={submitting}
         onConfirmSale={handleConfirmSale}
+        selectedIncomingPayment={selectedIncomingPayment}
+        onChoosePaybillReceipt={() => setPaybillPickerOpen(true)}
+      />
+
+      <MpesaTransactionPickerModal
+        open={paybillPickerOpen}
+        onClose={() => setPaybillPickerOpen(false)}
+        branchId={resolvedBranchId}
+        currency={currency}
+        apiFetch={apiFetch}
+        onSelect={(transaction) => {
+          const mpesaLineCount = payments.filter((payment) => payment.method === 'mpesa').length;
+          if (mpesaLineCount !== 1) {
+            showToast('Keep exactly one M-Pesa payment line before selecting a Paybill receipt.', 'error');
+            return;
+          }
+          setSelectedIncomingPayment(transaction);
+          setPayments((prev) => {
+            let assigned = false;
+            return prev.map((payment) => {
+              if (payment.method !== 'mpesa' || assigned) return payment;
+              assigned = true;
+              return { ...payment, amount: Number(transaction.amount).toFixed(2), providerReference: '' };
+            });
+          });
+          setPaybillPickerOpen(false);
+          showToast(`Paybill receipt ${transaction.receiptNumber} selected.`);
+        }}
       />
 
       <QuickCustomerModal

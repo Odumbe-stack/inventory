@@ -797,6 +797,11 @@ posAndSalesRouter.post(
       if (!Array.isArray(paymentInputs) || paymentInputs.length === 0) {
         return res.status(400).json({ error: 'At least one payment entry is required.' });
       }
+      if (paymentInputs.some((payment: { method?: string }) => payment.method === 'mpesa')) {
+        return res.status(400).json({
+          error: 'M-Pesa payments must be confirmed through STK Push or selected from incoming Paybill receipts. Manual receipt references are not accepted.',
+        });
+      }
 
       const branch = await verifyBranchBelongsToTenant(tenant.id, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });

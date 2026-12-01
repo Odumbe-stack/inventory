@@ -8,6 +8,7 @@ import { posAndSalesRouter } from '../src/server/routes/posAndSales.ts';
 import { quotationsRouter } from '../src/server/routes/quotations.ts';
 import { purchasingAndContactsRouter } from '../src/server/routes/purchasingAndContacts.ts';
 import { reportsAndAuditRouter } from '../src/server/routes/reportsAndAudit.ts';
+import { mpesaRouter } from '../src/server/routes/mpesa.ts';
 
 const app = express();
 
@@ -46,6 +47,7 @@ app.use('/api/v1', posAndSalesRouter);
 app.use('/api/v1', quotationsRouter);
 app.use('/api/v1', purchasingAndContactsRouter);
 app.use('/api/v1', reportsAndAuditRouter);
+app.use('/api/v1', mpesaRouter);
 
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found.' });

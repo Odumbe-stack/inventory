@@ -11,7 +11,8 @@ function isValidHttpUrl(value: string): boolean {
 }
 
 function isValidApiKey(value: string): boolean {
-  return Boolean(value) && !/\s/.test(value) && !value.includes('=');
+  // Supabase legacy anon JWTs and newer sb_publishable_* keys are both valid.
+  return Boolean(value) && !/\s/.test(value);
 }
 
 function createSafeSupabaseClient(url: string, anonKey: string): SupabaseClient | null {
@@ -32,7 +33,11 @@ function createSafeSupabaseClient(url: string, anonKey: string): SupabaseClient 
 }
 
 const buildTimeUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const buildTimeAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const buildTimeAnonKey = (
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  ''
+).trim();
 
 let cachedClient: SupabaseClient | null = createSafeSupabaseClient(buildTimeUrl, buildTimeAnonKey);
 

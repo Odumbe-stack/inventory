@@ -10,6 +10,7 @@ import { posAndSalesRouter } from './src/server/routes/posAndSales.ts';
 import { purchasingAndContactsRouter } from './src/server/routes/purchasingAndContacts.ts';
 import { quotationsRouter } from './src/server/routes/quotations.ts';
 import { reportsAndAuditRouter } from './src/server/routes/reportsAndAudit.ts';
+import { mpesaRouter } from './src/server/routes/mpesa.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -54,6 +55,7 @@ app.use('/api/v1', posAndSalesRouter);
 app.use('/api/v1', quotationsRouter);
 app.use('/api/v1', purchasingAndContactsRouter);
 app.use('/api/v1', reportsAndAuditRouter);
+app.use('/api/v1', mpesaRouter);
 
 // API 404 fallback
 app.use('/api', (_req, res) => {

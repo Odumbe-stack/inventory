@@ -1,0 +1,26 @@
+name: M-Pesa allocation tests
+
+on:
+  push:
+    branches:
+      - feature/mpesa-paybill-c2b
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  paybill-allocation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Run Paybill allocation tests
+        run: bun run test
+      - name: Build frontend
+        run: bun run build
