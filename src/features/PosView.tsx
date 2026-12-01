@@ -1654,7 +1654,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       <PosCheckoutModal
         open={checkoutModal.open}
         mode={checkoutModal.mode}
-        onClose={() => setCheckoutModal((prev) => ({ ...prev, open: false }))}
+        onClose={() => {
+          setCheckoutModal((prev) => ({ ...prev, open: false }));
+          setSelectedIncomingPayment(null);
+        }}
         currency={currency}
         grandTotal={cartSummary.grandTotal}
         subtotal={cartSummary.subtotal}
