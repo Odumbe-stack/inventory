@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { createPool } from '../../db/index.ts';
+import { and, eq, sql } from 'drizzle-orm';
+import { db, createPool } from '../../db/index.ts';
+import { branches } from '../../db/schema.ts';
+import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
@@ -221,5 +224,113 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
   } catch (error) {
     console.error('[M-Pesa] STK query failed:', error);
     return res.status(500).json({ error: 'Unable to query M-Pesa payment status.' });
+  }
+});
+
+
+// Finalize only after an authenticated Daraja STK Query has confirmed success
+// AND the callback metadata matches the stored phone and amount.
+mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const checkoutRequestId = req.body?.checkoutRequestId;
+    if (typeof checkoutRequestId !== 'string' || !checkoutRequestId.trim()) {
+      return res.status(400).json({ error: 'checkoutRequestId is required.' });
+    }
+
+    const intentResult = await pool.query(
+      `SELECT id, tenant_id, branch_id, created_by, phone_number, amount,
+              status, result_code, mpesa_receipt_number, callback_payload,
+              checkout_payload, sale_id
+       FROM mpesa_payment_intents
+       WHERE checkout_request_id = $1 AND tenant_id = $2
+       LIMIT 1`,
+      [checkoutRequestId, req.tenant!.id]
+    );
+    if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    const intent = intentResult.rows[0];
+
+    if (intent.sale_id) {
+      const [existingSale] = await db.select().from((await import('../../db/schema.ts')).sales)
+        .where(and(eq((await import('../../db/schema.ts')).sales.id, intent.sale_id), eq((await import('../../db/schema.ts')).sales.tenantId, req.tenant!.id)));
+      if (!existingSale) return res.status(409).json({ error: 'Payment is linked to a sale that could not be loaded.' });
+      return res.json({ data: existingSale, alreadyCompleted: true });
+    }
+
+    if (intent.status !== 'succeeded' || Number(intent.result_code) !== 0) {
+      return res.status(409).json({ error: 'Payment is not yet confirmed by Daraja. Run STK Query and retry after confirmation.' });
+    }
+
+    const callback = intent.callback_payload?.Body?.stkCallback;
+    const metadata = callback?.CallbackMetadata?.Item;
+    if (!callback || Number(callback.ResultCode) !== 0 || !Array.isArray(metadata)) {
+      return res.status(409).json({ error: 'A successful Safaricom callback is still required before completing this sale.' });
+    }
+    const value = (name: string) => metadata.find((item: { Name?: string }) => item.Name === name)?.Value;
+    const paidAmount = Number(value('Amount'));
+    const paidPhone = normalizePhone(String(value('PhoneNumber') ?? ''));
+    const receipt = String(value('MpesaReceiptNumber') ?? '').trim();
+    if (!Number.isFinite(paidAmount) || Math.round(paidAmount * 100) !== Math.round(Number(intent.amount) * 100) ||
+        paidPhone !== normalizePhone(intent.phone_number) || !receipt) {
+      return res.status(409).json({ error: 'Safaricom callback amount, phone number, or receipt does not match this payment request.' });
+    }
+
+    const checkout = intent.checkout_payload;
+    if (!checkout || !Array.isArray(checkout.items) || checkout.items.length === 0 ||
+        !Array.isArray(checkout.payments) || checkout.payments.length === 0) {
+      return res.status(409).json({ error: 'This payment request has no valid saved POS checkout. No sale was created.' });
+    }
+    const mpesaLines = checkout.payments.filter((p: any) => p?.method === 'mpesa');
+    if (mpesaLines.length !== 1 || Math.round(Number(mpesaLines[0].amount) * 100) !== Math.round(Number(intent.amount) * 100)) {
+      return res.status(409).json({ error: 'Saved checkout payment details do not match the confirmed M-Pesa amount.' });
+    }
+
+    const [branch] = await db.select().from(branches)
+      .where(and(eq(branches.id, intent.branch_id), eq(branches.tenantId, req.tenant!.id)));
+    if (!branch) return res.status(404).json({ error: 'Payment branch no longer exists.' });
+
+    const completed = await db.transaction(async (tx) => {
+      const lockedResult = await tx.execute(sql`SELECT id, status, sale_id, result_code, callback_payload, checkout_payload, amount, phone_number, branch_id
+        FROM mpesa_payment_intents
+        WHERE checkout_request_id = ${checkoutRequestId} AND tenant_id = ${req.tenant!.id}
+        FOR UPDATE`);
+      const locked = (lockedResult as unknown as { rows: Array<Record<string, any>> }).rows?.[0];
+      if (!locked) throw new Error('PAYMENT_INTENT_NOT_FOUND');
+      if (locked.sale_id) {
+        const [sale] = await tx.select().from((await import('../../db/schema.ts')).sales)
+          .where(eq((await import('../../db/schema.ts')).sales.id, locked.sale_id));
+        return { sale, alreadyCompleted: true };
+      }
+      if (locked.status !== 'succeeded' || Number(locked.result_code) !== 0) throw new Error('PAYMENT_NOT_CONFIRMED');
+
+      const [sale] = await executeSaleInTransaction(tx, {
+        tenant: req.tenant!,
+        branch,
+        actorUser: req.dbUser!,
+        permissions: req.permissions!,
+        correlationId: req.correlationId,
+        customerId: checkout.customerId || null,
+        items: checkout.items,
+        payments: checkout.payments.map((p: any) => p.method === 'mpesa'
+          ? { ...p, providerReference: receipt }
+          : p),
+        invoiceDiscount: checkout.invoiceDiscount || '0.00',
+        notes: checkout.notes || null,
+        idempotencyKey: 'mpesa:' + checkoutRequestId,
+      }).then((result: any) => [result] as any);
+
+      await tx.execute(sql`UPDATE mpesa_payment_intents
+        SET sale_id = ${sale.id}, status = 'succeeded', mpesa_receipt_number = ${receipt}, updated_at = now()
+        WHERE id = ${locked.id} AND sale_id IS NULL`);
+      return { sale, alreadyCompleted: false };
+    });
+
+    if (!completed.sale) return res.status(500).json({ error: 'Sale finalization did not return a sale record.' });
+    return res.status(completed.alreadyCompleted ? 200 : 201).json({ data: completed.sale, alreadyCompleted: completed.alreadyCompleted });
+  } catch (error) {
+    const message = (error as Error)?.message || '';
+    if (message === 'PAYMENT_NOT_CONFIRMED') return res.status(409).json({ error: 'Payment confirmation changed. No sale was created.' });
+    if (message === 'PAYMENT_INTENT_NOT_FOUND') return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    console.error('[M-Pesa] Sale finalization failed:', error);
+    return res.status(500).json({ error: 'Unable to finalize the M-Pesa sale.' });
   }
 });
