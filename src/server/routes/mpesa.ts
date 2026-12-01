@@ -603,3 +603,76 @@ mpesaRouter.get('/mpesa/incoming-transactions', requireAuth, requireTenantContex
     return res.status(500).json({ error: 'Unable to load incoming M-Pesa transactions.' });
   }
 });
+
+
+// Register this tenant's C2B callbacks with Safaricom. This route is an
+// explicit administrator action because registration changes the shortcode's
+// active callback destination at Safaricom.
+mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
+  try {
+    const callbackUrl = process.env.DARAJA_C2B_CONFIRMATION_URL || '';
+    const validationUrl = process.env.DARAJA_C2B_VALIDATION_URL || callbackUrl;
+    for (const value of [callbackUrl, validationUrl]) {
+      const parsed = new URL(value);
+      if (parsed.protocol !== 'https:' || /mpesa|safaricom|exe|cmd|sql|query/i.test(parsed.pathname)) {
+        return res.status(500).json({ error: 'Configure public HTTPS C2B callback URLs with Safaricom-approved neutral paths.' });
+      }
+    }
+    const configResult = await pool.query(
+      `SELECT business_shortcode, environment, consumer_key_encrypted,
+              consumer_secret_encrypted, account_type
+       FROM mpesa_tenant_configs WHERE tenant_id = $1 LIMIT 1`,
+      [req.tenant!.id]
+    );
+    const config = configResult.rows[0];
+    if (!config) return res.status(409).json({ error: 'Save this business Paybill configuration first.' });
+    await pool.query(
+      `UPDATE mpesa_tenant_configs SET c2b_registration_status = 'pending',
+       is_active = false, updated_at = now() WHERE tenant_id = $1`,
+      [req.tenant!.id]
+    );
+    const token = await tenantDarajaToken(config);
+    const base = tenantDarajaBase(config.environment);
+    const response = await fetch(base + '/mpesa/c2b/v2/registerurl', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ShortCode: config.business_shortcode,
+        ResponseType: 'Completed',
+        ConfirmationURL: callbackUrl,
+        ValidationURL: validationUrl,
+      }),
+    });
+    const result = await readDarajaJson<{ ResponseCode?: string; ResponseDescription?: string; OriginatorCoversationID?: string }>(response, 'C2B URL registration');
+    if (!response.ok || result.ResponseCode !== '0') {
+      await pool.query(
+        `UPDATE mpesa_tenant_configs SET c2b_registration_status = 'failed',
+         is_active = false, updated_at = now() WHERE tenant_id = $1`,
+        [req.tenant!.id]
+      );
+      return res.status(502).json({ error: result.ResponseDescription || 'Safaricom did not accept the C2B callback registration.' });
+    }
+    await pool.query(
+      `UPDATE mpesa_tenant_configs SET c2b_registration_status = 'registered',
+       c2b_registered_at = now(), is_active = true, updated_at = now()
+       WHERE tenant_id = $1`,
+      [req.tenant!.id]
+    );
+    await pool.query(
+      `INSERT INTO audit_logs (tenant_id, actor_user_id, actor_email, action, entity_type, entity_id, summary)
+       VALUES ($1,$2,$3,'MPESA_C2B_CALLBACKS_REGISTERED','tenant',$1,$4)`,
+      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode: config.business_shortcode, environment: config.environment })]
+    );
+    return res.json({ data: { status: 'registered', shortcode: config.business_shortcode, environment: config.environment }, message: 'Safaricom accepted the C2B callback registration.' });
+  } catch (error) {
+    console.error('[M-Pesa] C2B URL registration failed:', error);
+    return res.status(500).json({ error: (error as Error).message || 'Unable to register C2B callbacks.' });
+  }
+});
+
+// The C2B validation callback is optional for standard automatic acceptance.
+// Keep it explicit and acknowledge the request; business-specific rules can be
+// added only after the owner configures the validation policy.
+mpesaRouter.post('/payments/c2b/validation', async (_req, res) => {
+  return res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted.' });
+});
