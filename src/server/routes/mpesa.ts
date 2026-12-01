@@ -122,3 +122,91 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     return res.status(500).json({ ResultCode: 1, ResultDesc: 'Callback persistence failed.' });
   }
 });
+
+
+// Read the payment intent for the authenticated tenant only. The POS can poll
+// this endpoint without exposing another business's CheckoutRequestID.
+mpesaRouter.get('/mpesa/intents/:checkoutRequestId', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const checkoutRequestId = req.params.checkoutRequestId;
+    const result = await pool.query(
+      `SELECT checkout_request_id, amount, phone_number, account_reference,
+              status, result_code, result_description, mpesa_receipt_number,
+              transaction_date, created_at, updated_at
+       FROM mpesa_payment_intents
+       WHERE checkout_request_id = $1 AND tenant_id = $2
+       LIMIT 1`,
+      [checkoutRequestId, req.tenant!.id]
+    );
+    if (!result.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    return res.json({ data: result.rows[0] });
+  } catch (error) {
+    console.error('[M-Pesa] Payment intent lookup failed:', error);
+    return res.status(500).json({ error: 'Unable to read M-Pesa payment status.' });
+  }
+});
+
+// Query Safaricom when a callback is delayed or missing. A successful query
+// updates only the payment intent; sale posting remains a separate, guarded step.
+mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const checkoutRequestId = req.body?.checkoutRequestId;
+    if (typeof checkoutRequestId !== 'string' || !checkoutRequestId.trim()) {
+      return res.status(400).json({ error: 'checkoutRequestId is required.' });
+    }
+    const intentResult = await pool.query(
+      `SELECT checkout_request_id, status
+       FROM mpesa_payment_intents
+       WHERE checkout_request_id = $1 AND tenant_id = $2
+       LIMIT 1`,
+      [checkoutRequestId, req.tenant!.id]
+    );
+    if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+
+    const cfg = darajaConfig();
+    const dateParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+    const part = (type: string) => dateParts.find((entry) => entry.type === type)?.value || '';
+    const timestamp = part('year') + part('month') + part('day') + part('hour') + part('minute') + part('second');
+    const password = Buffer.from(cfg.shortcode + cfg.passkey + timestamp).toString('base64');
+    const token = await getAccessToken(cfg);
+    const response = await fetch(cfg.base + '/mpesa/stkpushquery/v1/query', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        BusinessShortCode: cfg.shortcode,
+        Password: password,
+        Timestamp: timestamp,
+        CheckoutRequestID: checkoutRequestId,
+      }),
+    });
+    const query = await response.json() as { ResponseCode?: string; ResponseDescription?: string; ResultCode?: string | number; ResultDesc?: string; MerchantRequestID?: string; CheckoutRequestID?: string };
+    if (!response.ok || query.ResponseCode !== '0' || query.ResultCode === undefined) {
+      return res.status(502).json({ error: query.ResponseDescription || 'Daraja could not confirm the payment status.', data: query });
+    }
+
+    const resultCode = Number(query.ResultCode);
+    if (Number.isFinite(resultCode)) {
+      await pool.query(
+        `UPDATE mpesa_payment_intents
+         SET result_code = $2, result_description = $3,
+             status = CASE WHEN $2 = 0 THEN 'succeeded' ELSE 'failed' END,
+             updated_at = now()
+         WHERE checkout_request_id = $1 AND tenant_id = $4
+           AND status IN ('pending','callback_received')`,
+        [checkoutRequestId, resultCode, String(query.ResultDesc || ''), req.tenant!.id]
+      );
+    }
+    return res.json({
+      data: {
+        checkoutRequestId,
+        resultCode,
+        resultDescription: query.ResultDesc || query.ResponseDescription || '',
+        status: resultCode === 0 ? 'succeeded' : 'failed',
+        note: 'This confirms the payment intent only. It does not create a sale or deduct stock.',
+      },
+    });
+  } catch (error) {
+    console.error('[M-Pesa] STK query failed:', error);
+    return res.status(500).json({ error: 'Unable to query M-Pesa payment status.' });
+  }
+});
