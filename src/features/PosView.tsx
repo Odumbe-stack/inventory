@@ -35,6 +35,8 @@ import { formatMoney, formatQty } from '../utils/formatters';
 import {
   CalculatorModal,
   CheckoutMode,
+  IncomingMpesaTransaction,
+  MpesaTransactionPickerModal,
   PosCartLine,
   PosCheckoutModal,
   PosPaymentLine,
@@ -130,6 +132,8 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     open: false,
     mode: 'cash',
   });
+  const [paybillPickerOpen, setPaybillPickerOpen] = useState(false);
+  const [selectedIncomingPayment, setSelectedIncomingPayment] = useState<IncomingMpesaTransaction | null>(null);
   const [quickCustomerOpen, setQuickCustomerOpen] = useState(false);
   const [quickProductOpen, setQuickProductOpen] = useState(false);
   const [savedCartsOpen, setSavedCartsOpen] = useState(false);
@@ -420,6 +424,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     setNotes('');
     setSelectedCustomerId('');
     setPayments([{ id: crypto.randomUUID(), method: 'cash', amount: '', providerReference: '' }]);
+    setSelectedIncomingPayment(null);
   };
 
   const openCheckout = (mode: CheckoutMode) => {
@@ -504,10 +509,22 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       }
       const mpesaPayment = mpesaPayments[0];
       let res: { data: Sale };
-      if (mpesaPayment) {
+      if (mpesaPayment && selectedIncomingPayment) {
+        if (mpesaPayment.providerReference.trim()) {
+          throw new Error('Remove the manually entered M-Pesa reference and select the Paybill receipt again.');
+        }
+        const allocation = await apiFetch<{ data: Sale }>('/mpesa/complete-paybill-sale', {
+          method: 'POST',
+          body: JSON.stringify({
+            incomingTransactionId: selectedIncomingPayment.id,
+            checkout: checkoutPayload,
+          }),
+        });
+        res = allocation;
+      } else if (mpesaPayment) {
         const phoneNumber = payments.find((payment) => payment.method === 'mpesa' && Number(payment.amount) > 0)?.providerReference.trim();
         const mpesaAmount = Number(mpesaPayment.amount);
-        if (!phoneNumber) throw new Error('Enter the Safaricom phone number to receive the STK Push.');
+        if (!phoneNumber) throw new Error('Enter the Safaricom phone number for STK Push, or select a confirmed Paybill receipt.');
         if (!Number.isSafeInteger(mpesaAmount) || mpesaAmount < 1) {
           throw new Error('M-Pesa STK Push requires a whole KSh amount. Adjust the M-Pesa payment amount.');
         }
@@ -1656,6 +1673,24 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         onChangePayments={setPayments}
         submitting={submitting}
         onConfirmSale={handleConfirmSale}
+        selectedIncomingPayment={selectedIncomingPayment}
+        onChoosePaybillReceipt={() => setPaybillPickerOpen(true)}
+      />
+
+      <MpesaTransactionPickerModal
+        open={paybillPickerOpen}
+        onClose={() => setPaybillPickerOpen(false)}
+        branchId={resolvedBranchId}
+        currency={currency}
+        apiFetch={apiFetch}
+        onSelect={(transaction) => {
+          setSelectedIncomingPayment(transaction);
+          setPayments((prev) => prev.map((payment) => payment.method === 'mpesa'
+            ? { ...payment, amount: Number(transaction.amount).toFixed(2), providerReference: '' }
+            : payment));
+          setPaybillPickerOpen(false);
+          showToast(`Paybill receipt ${transaction.receiptNumber} selected.`);
+        }}
       />
 
       <QuickCustomerModal
