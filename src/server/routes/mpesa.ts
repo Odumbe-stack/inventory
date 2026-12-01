@@ -58,6 +58,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
       if (!checkout || typeof checkout !== 'object' || !Array.isArray(checkout.items) || checkout.items.length === 0 || !Array.isArray(checkout.payments) || checkout.payments.length === 0) {
         return res.status(400).json({ error: 'A complete POS checkout (items and payment lines) is required.' });
       }
+      if (checkout.branchId !== branchId) {
+        return res.status(400).json({ error: 'Checkout branch does not match the selected payment branch.' });
+      }
       const mpesaLines = checkout.payments.filter((payment: any) => payment?.method === 'mpesa');
       if (mpesaLines.length !== 1 || Math.round(Number(mpesaLines[0].amount) * 100) !== amount * 100) {
         return res.status(400).json({ error: 'The M-Pesa tender must appear exactly once and match the STK Push amount.' });
