@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
 import { branches, payments, saleItems, sales } from '../../db/schema.ts';
@@ -419,5 +419,187 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     if (message === 'PAYMENT_INTENT_NOT_FOUND') return res.status(404).json({ error: 'M-Pesa payment request not found.' });
     console.error('[M-Pesa] Sale finalization failed:', error);
     return res.status(500).json({ error: 'Unable to finalize the M-Pesa sale.' });
+  }
+});
+
+
+// Tenant-specific Paybill C2B configuration. Daraja credentials are encrypted
+// at rest with a platform-managed 32-byte key; plaintext is never returned.
+function mpesaEncryptionKey(): Buffer {
+  const encoded = process.env.MPESA_CREDENTIAL_ENCRYPTION_KEY || '';
+  const key = Buffer.from(encoded, 'base64');
+  if (key.length !== 32) throw new Error('MPESA_CREDENTIAL_ENCRYPTION_KEY must be a base64-encoded 32-byte key.');
+  return key;
+}
+
+function encryptMpesaSecret(value: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', mpesaEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  return [iv.toString('base64'), cipher.getAuthTag().toString('base64'), encrypted.toString('base64')].join('.');
+}
+
+function decryptMpesaSecret(value: string): string {
+  const [ivPart, tagPart, encryptedPart] = value.split('.');
+  if (!ivPart || !tagPart || !encryptedPart) throw new Error('Stored Daraja credential has an invalid format.');
+  const decipher = createDecipheriv('aes-256-gcm', mpesaEncryptionKey(), Buffer.from(ivPart, 'base64'));
+  decipher.setAuthTag(Buffer.from(tagPart, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(encryptedPart, 'base64')), decipher.final()]).toString('utf8');
+}
+
+function tenantDarajaBase(environment: string): string {
+  if (environment === 'production') return 'https://api.safaricom.co.ke';
+  if (environment === 'sandbox') return 'https://sandbox.safaricom.co.ke';
+  throw new Error('Unsupported Daraja environment.');
+}
+
+async function tenantDarajaToken(config: { consumer_key_encrypted: string; consumer_secret_encrypted: string; environment: string }) {
+  const key = decryptMpesaSecret(config.consumer_key_encrypted);
+  const secret = decryptMpesaSecret(config.consumer_secret_encrypted);
+  const response = await fetch(tenantDarajaBase(config.environment) + '/oauth/v1/generate?grant_type=client_credentials', {
+    headers: { Authorization: 'Basic ' + Buffer.from(key + ':' + secret).toString('base64') },
+  });
+  const data = await readDarajaJson<{ access_token?: string; errorMessage?: string }>(response, 'tenant OAuth');
+  if (!response.ok || !data.access_token) throw new Error(data.errorMessage || 'Unable to authenticate this business with Daraja.');
+  return data.access_token;
+}
+
+// Business owner/authorized settings administrator saves their own Paybill.
+// The app remains inactive until Safaricom callback registration succeeds.
+mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
+  try {
+    const shortcode = String(req.body?.businessShortcode || '').trim();
+    const environment = req.body?.environment === 'sandbox' ? 'sandbox' : 'production';
+    const accountType = req.body?.accountType === 'till' ? 'till' : 'paybill';
+    const consumerKey = String(req.body?.consumerKey || '').trim();
+    const consumerSecret = String(req.body?.consumerSecret || '').trim();
+    const passkey = String(req.body?.passkey || '').trim();
+    if (!/^\\d{5,7}$/.test(shortcode)) return res.status(400).json({ error: 'Enter a valid 5–7 digit business shortcode.' });
+    if (!consumerKey || !consumerSecret) return res.status(400).json({ error: 'Daraja consumer key and consumer secret are required.' });
+    if (environment === 'production' && !passkey) return res.status(400).json({ error: 'Production STK Push requires the business passkey.' });
+    const encryptedKey = encryptMpesaSecret(consumerKey);
+    const encryptedSecret = encryptMpesaSecret(consumerSecret);
+    const encryptedPasskey = passkey ? encryptMpesaSecret(passkey) : null;
+    const saved = await pool.query(
+      `INSERT INTO mpesa_tenant_configs
+        (tenant_id, business_shortcode, account_type, environment, consumer_key_encrypted,
+         consumer_secret_encrypted, passkey_encrypted, c2b_registration_status, is_active)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,'not_registered',false)
+       ON CONFLICT (tenant_id) DO UPDATE SET
+         business_shortcode = EXCLUDED.business_shortcode,
+         account_type = EXCLUDED.account_type,
+         environment = EXCLUDED.environment,
+         consumer_key_encrypted = EXCLUDED.consumer_key_encrypted,
+         consumer_secret_encrypted = EXCLUDED.consumer_secret_encrypted,
+         passkey_encrypted = COALESCE(EXCLUDED.passkey_encrypted, mpesa_tenant_configs.passkey_encrypted),
+         c2b_registration_status = 'not_registered',
+         is_active = false,
+         updated_at = now()
+       RETURNING business_shortcode, account_type, environment, c2b_registration_status, is_active`,
+      [req.tenant!.id, shortcode, accountType, environment, encryptedKey, encryptedSecret, encryptedPasskey]
+    );
+    await pool.query(
+      `INSERT INTO audit_logs (tenant_id, actor_user_id, actor_email, action, entity_type, entity_id, summary)
+       VALUES ($1,$2,$3,'MPESA_BUSINESS_CONFIG_UPDATED','tenant',$1,$4)`,
+      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode, accountType, environment })]
+    );
+    return res.json({ data: saved.rows[0], message: 'Credentials encrypted and saved. Register the Safaricom C2B callback URLs before enabling payments.' });
+  } catch (error) {
+    console.error('[M-Pesa] Business configuration save failed:', error);
+    return res.status(500).json({ error: (error as Error).message || 'Unable to save Paybill configuration.' });
+  }
+});
+
+mpesaRouter.get('/mpesa/business-config', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT business_shortcode, account_type, environment, c2b_registration_status,
+              c2b_registered_at, is_active, created_at, updated_at
+       FROM mpesa_tenant_configs WHERE tenant_id = $1 LIMIT 1`,
+      [req.tenant!.id]
+    );
+    return res.json({ data: result.rows[0] || null });
+  } catch (error) {
+    console.error('[M-Pesa] Business configuration lookup failed:', error);
+    return res.status(500).json({ error: 'Unable to load Paybill configuration.' });
+  }
+});
+
+// Shared Safaricom C2B callback. Tenant identity comes only from the registered
+// shortcode mapping, never from untrusted callback-supplied tenant fields.
+mpesaRouter.post('/payments/c2b/confirmation', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const shortcode = String(payload.BusinessShortCode || '').trim();
+    const receipt = String(payload.TransID || '').trim().toUpperCase();
+    const amount = Number(payload.TransAmount);
+    const reference = String(payload.BillRefNumber || '').trim().slice(0, 120) || null;
+    const rawTime = String(payload.TransTime || '');
+    if (!/^\\d{5,7}$/.test(shortcode) || !/^[A-Z0-9]{8,20}$/.test(receipt) || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(200).json({ ResultCode: 1, ResultDesc: 'Invalid transaction fields.' });
+    }
+    const configResult = await pool.query(
+      `SELECT tenant_id, account_type, is_active FROM mpesa_tenant_configs
+       WHERE business_shortcode = $1 LIMIT 1`,
+      [shortcode]
+    );
+    const config = configResult.rows[0];
+    if (!config || !config.is_active) {
+      console.warn('[M-Pesa] C2B callback received for an unregistered or inactive shortcode.');
+      return res.status(200).json({ ResultCode: 1, ResultDesc: 'Business shortcode is not active.' });
+    }
+    let transactionTime: Date | null = null;
+    if (/^\\d{14}$/.test(rawTime)) {
+      const iso = rawTime.replace(/^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})$/, '$1-$2-$3T$4:$5:$6+03:00');
+      const parsed = new Date(iso);
+      if (!Number.isNaN(parsed.getTime())) transactionTime = parsed;
+    }
+    const phone = String(payload.MSISDN || '').trim() || null;
+    const inserted = await pool.query(
+      `INSERT INTO mpesa_incoming_transactions
+        (tenant_id, source, receipt_number, business_shortcode, amount, phone_number,
+         account_reference, transaction_time, raw_payload, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'available')
+       ON CONFLICT (receipt_number) DO NOTHING
+       RETURNING id`,
+      [config.tenant_id, config.account_type === 'till' ? 'c2b_till' : 'c2b_paybill',
+       receipt, shortcode, amount.toFixed(2), phone, reference, transactionTime, payload]
+    );
+    if (!inserted.rowCount) {
+      return res.status(200).json({ ResultCode: 0, ResultDesc: 'Duplicate transaction acknowledged.' });
+    }
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Accepted.' });
+  } catch (error) {
+    console.error('[M-Pesa] C2B confirmation persistence failed:', error);
+    return res.status(500).json({ ResultCode: 1, ResultDesc: 'Unable to persist transaction.' });
+  }
+});
+
+// Cashier-facing feed: tenant and optional branch are always taken from the
+// authenticated context/request and all rows are read-only until allocation.
+mpesaRouter.get('/mpesa/incoming-transactions', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : '';
+    if (branchId) {
+      const branch = await pool.query('SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true', [branchId, req.tenant!.id]);
+      if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
+    }
+    const status = typeof req.query.status === 'string' && ['available','reserved','used','reversed','review'].includes(req.query.status)
+      ? req.query.status : 'available';
+    const result = await pool.query(
+      `SELECT id, source, receipt_number AS "receiptNumber", amount,
+              phone_number AS "phoneNumber", account_reference AS "accountReference",
+              transaction_time AS "transactionTime", status, branch_id AS "branchId", created_at AS "createdAt"
+       FROM mpesa_incoming_transactions
+       WHERE tenant_id = $1 AND status = $2
+         AND ($3 = '' OR branch_id IS NULL OR branch_id = $3::uuid)
+       ORDER BY transaction_time DESC NULLS LAST, created_at DESC
+       LIMIT 100`,
+      [req.tenant!.id, status, branchId]
+    );
+    return res.json({ data: result.rows });
+  } catch (error) {
+    console.error('[M-Pesa] Incoming transaction list failed:', error);
+    return res.status(500).json({ error: 'Unable to load incoming M-Pesa transactions.' });
   }
 });
