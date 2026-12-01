@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
-import { branches, sales } from '../../db/schema.ts';
+import { branches, payments, saleItems, sales } from '../../db/schema.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
@@ -291,7 +291,11 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
       const [existingSale] = await db.select().from(sales)
         .where(and(eq(sales.id, intent.sale_id), eq(sales.tenantId, req.tenant!.id)));
       if (!existingSale) return res.status(409).json({ error: 'Payment is linked to a sale that could not be loaded.' });
-      return res.json({ data: existingSale, alreadyCompleted: true });
+      const [items, paymentRows] = await Promise.all([
+        db.select().from(saleItems).where(eq(saleItems.saleId, existingSale.id)),
+        db.select().from(payments).where(eq(payments.saleId, existingSale.id)),
+      ]);
+      return res.json({ data: { ...existingSale, items, payments: paymentRows }, alreadyCompleted: true });
     }
 
     if (intent.status !== 'succeeded' || Number(intent.result_code) !== 0) {
@@ -336,7 +340,12 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
       if (locked.sale_id) {
         const [sale] = await tx.select().from(sales)
           .where(and(eq(sales.id, locked.sale_id), eq(sales.tenantId, req.tenant!.id)));
-        return { sale, alreadyCompleted: true };
+        if (!sale) return { sale: null, alreadyCompleted: true };
+        const [items, paymentRows] = await Promise.all([
+          tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id)),
+          tx.select().from(payments).where(eq(payments.saleId, sale.id)),
+        ]);
+        return { sale: { ...sale, items, payments: paymentRows }, alreadyCompleted: true };
       }
       if (locked.status !== 'succeeded' || Number(locked.result_code) !== 0) throw new Error('PAYMENT_NOT_CONFIRMED');
 
