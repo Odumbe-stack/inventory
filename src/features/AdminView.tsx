@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
 import { formatDateTime } from '../utils/formatters';
 import type { AuditLog } from '../types/hims';
+import { MpesaSettingsPanel } from './MpesaSettingsPanel';
 
 interface StaffRow {
   id: string;
@@ -805,6 +806,8 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
           </div>
         </div>
       )}
+
+      {tab === 'settings' && <MpesaSettingsPanel />}
 
       {tab === 'audit' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
