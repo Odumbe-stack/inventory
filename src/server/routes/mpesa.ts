@@ -7,10 +7,10 @@ const pool = createPool();
 
 function normalizePhone(input: unknown): string | null {
   if (typeof input !== 'string') return null;
-  const digits = input.replace(/\\D/g, '');
-  if (/^2547\\d{8}$/.test(digits) || /^2541\\d{8}$/.test(digits)) return digits;
-  if (/^0[71]\\d{8}$/.test(digits)) return '254' + digits.slice(1);
-  if (/^[71]\\d{8}$/.test(digits)) return '254' + digits;
+  const digits = input.replace(/\D/g, '');
+  if (/^2547\d{8}$/.test(digits) || /^2541\d{8}$/.test(digits)) return digits;
+  if (/^0[71]\d{8}$/.test(digits)) return '254' + digits.slice(1);
+  if (/^[71]\d{8}$/.test(digits)) return '254' + digits;
   return null;
 }
 
