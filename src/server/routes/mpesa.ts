@@ -1,0 +1,122 @@
+import { Router } from 'express';
+import { createPool } from '../../db/index.ts';
+import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
+
+export const mpesaRouter = Router();
+const pool = createPool();
+
+function normalizePhone(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const digits = input.replace(/\\D/g, '');
+  if (/^2547\\d{8}$/.test(digits) || /^2541\\d{8}$/.test(digits)) return digits;
+  if (/^0[71]\\d{8}$/.test(digits)) return '254' + digits.slice(1);
+  if (/^[71]\\d{8}$/.test(digits)) return '254' + digits;
+  return null;
+}
+
+function darajaConfig() {
+  const required = ['DARAJA_CONSUMER_KEY','DARAJA_CONSUMER_SECRET','DARAJA_PASSKEY'];
+  const missing = required.filter((key) => !process.env[key]?.trim());
+  if (missing.length) throw new Error('Missing Daraja configuration: ' + missing.join(', '));
+  const environment = (process.env.DARAJA_ENVIRONMENT || 'sandbox').toLowerCase();
+  if (environment !== 'sandbox') throw new Error('This initial integration is restricted to Daraja Sandbox.');
+  const shortcode = process.env.DARAJA_SHORTCODE || '174379';
+  const callbackUrl = process.env.DARAJA_CALLBACK_URL;
+  if (!callbackUrl || !callbackUrl.startsWith('https://')) throw new Error('DARAJA_CALLBACK_URL must be a public HTTPS URL.');
+  return {
+    base: 'https://sandbox.safaricom.co.ke',
+    shortcode,
+    callbackUrl,
+    key: process.env.DARAJA_CONSUMER_KEY!,
+    secret: process.env.DARAJA_CONSUMER_SECRET!,
+    passkey: process.env.DARAJA_PASSKEY!,
+  };
+}
+
+async function getAccessToken(cfg: ReturnType<typeof darajaConfig>) {
+  const credentials = Buffer.from(cfg.key + ':' + cfg.secret).toString('base64');
+  const response = await fetch(cfg.base + '/oauth/v1/generate?grant_type=client_credentials', {
+    headers: { Authorization: 'Basic ' + credentials },
+  });
+  const data = await response.json() as { access_token?: string; errorMessage?: string };
+  if (!response.ok || !data.access_token) throw new Error(data.errorMessage || 'Daraja OAuth request failed.');
+  return data.access_token;
+}
+
+mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const cfg = darajaConfig();
+    const phone = normalizePhone(req.body?.phoneNumber);
+    const amount = Number(req.body?.amount);
+    const branchId = req.body?.branchId;
+    if (!phone) return res.status(400).json({ error: 'Enter a valid Kenyan Safaricom number, e.g. 0712345678.' });
+    if (!Number.isSafeInteger(amount) || amount < 1) return res.status(400).json({ error: 'STK Push amount must be a whole KSh amount of at least 1.' });
+    if (typeof branchId !== 'string') return res.status(400).json({ error: 'A branch is required.' });
+
+    const branch = await pool.query('SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true', [branchId, req.tenant!.id]);
+    if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
+
+    const accountReference = 'HIMS-' + Date.now().toString(36).toUpperCase();
+    const timestamp = new Date().toLocaleString('en-GB', { timeZone: 'Africa/Nairobi', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).replace(/\\D/g, '');
+    const password = Buffer.from(cfg.shortcode + cfg.passkey + timestamp).toString('base64');
+    const token = await getAccessToken(cfg);
+    const response = await fetch(cfg.base + '/mpesa/stkpush/v1/processrequest', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        BusinessShortCode: cfg.shortcode,
+        Password: password,
+        Timestamp: timestamp,
+        TransactionType: process.env.DARAJA_TRANSACTION_TYPE || 'CustomerPayBillOnline',
+        Amount: amount,
+        PartyA: phone,
+        PartyB: cfg.shortcode,
+        PhoneNumber: phone,
+        CallBackURL: cfg.callbackUrl,
+        AccountReference: accountReference,
+        TransactionDesc: 'HIMS POS payment',
+      }),
+    });
+    const result = await response.json() as { ResponseCode?: string; ResponseDescription?: string; CustomerMessage?: string; CheckoutRequestID?: string; MerchantRequestID?: string };
+    if (!response.ok || result.ResponseCode !== '0' || !result.CheckoutRequestID) {
+      return res.status(502).json({ error: result.ResponseDescription || 'Daraja did not accept the STK Push request.' });
+    }
+    await pool.query(
+      `INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, merchant_request_id, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending')`,
+      [req.tenant!.id, branchId, req.dbUser!.id, phone, amount, accountReference, result.CheckoutRequestID, result.MerchantRequestID || null]
+    );
+    return res.status(202).json({ status: 'pending', checkoutRequestId: result.CheckoutRequestID, accountReference, customerMessage: result.CustomerMessage || 'Check your phone and enter your M-Pesa PIN.' });
+  } catch (error) {
+    console.error('[M-Pesa] STK Push initiation failed:', error);
+    return res.status(500).json({ error: (error as Error).message || 'Unable to initiate M-Pesa payment.' });
+  }
+});
+
+// Safaricom callback: record the callback for reconciliation. It deliberately does
+// not complete a sale or mark a payment as settled in this first safe integration stage.
+mpesaRouter.post('/mpesa/callback', async (req, res) => {
+  try {
+    const callback = req.body?.Body?.stkCallback;
+    const checkoutId = callback?.CheckoutRequestID;
+    if (typeof checkoutId !== 'string') return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
+    const resultCode = Number(callback.ResultCode);
+    const items = callback.CallbackMetadata?.Item || [];
+    const getItem = (name: string) => items.find((item: { Name?: string }) => item.Name === name)?.Value;
+    const receipt = getItem('MpesaReceiptNumber');
+    const transactionDate = getItem('TransactionDate');
+    await pool.query(
+      `UPDATE mpesa_payment_intents
+       SET result_code = $2, result_description = $3, mpesa_receipt_number = $4,
+           transaction_date = $5, callback_payload = $6,
+           status = CASE WHEN $2 = 0 THEN 'callback_received' ELSE 'failed' END,
+           updated_at = now()
+       WHERE checkout_request_id = $1 AND status = 'pending'`,
+      [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body]
+    );
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
+  } catch (error) {
+    console.error('[M-Pesa] Callback persistence failed:', error);
+    return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
+  }
+});
