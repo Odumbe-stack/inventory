@@ -65,3 +65,10 @@ test('rejects malformed amounts and fractions smaller than one cent', () => {
     );
   }
 });
+
+test('rejects amounts outside safe integer-cent range', () => {
+  assert.throws(
+    () => validatePaybillPaymentLine([{ method: 'mpesa', amount: '90071992547409.92' }], '90071992547409.92'),
+    { message: 'PAYBILL_AMOUNT_MISMATCH' },
+  );
+});
