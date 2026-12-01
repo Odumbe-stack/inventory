@@ -24,6 +24,10 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
   const tz = activeTenant.timezone;
   const hasMultipleBranches = branches.length > 1;
   const businessTitle = (activeTenant.receiptHeader || activeTenant.name || 'STORE').toUpperCase();
+  const stampWords = (activeTenant.name || businessTitle).trim().split(/\\s+/).filter(Boolean);
+  const stampInitials = stampWords.length > 1
+    ? `${stampWords[0][0]}${stampWords[1][0]}`.toUpperCase()
+    : (stampWords[0] || 'S').slice(0, 2).toUpperCase();
 
   const handlePrint = () => {
     printElementById('printable-receipt', {
@@ -53,8 +57,16 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
         <div
           id="printable-receipt"
           style={{ WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
-          className="relative overflow-hidden bg-white px-5 py-6 text-[11px] leading-[1.45] text-slate-900 shadow-sm ring-1 ring-slate-200"
+          className="relative isolate overflow-hidden bg-white px-5 py-6 text-[11px] leading-[1.45] text-slate-900 shadow-sm ring-1 ring-slate-200"
         >
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden">
+            <div className="flex h-44 w-44 -rotate-[18deg] flex-col items-center justify-center rounded-full border-[3px] border-double border-slate-300 p-3 text-center text-slate-300 opacity-[0.12]">
+              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-slate-300 text-[30px] font-black tracking-tight">{'{stampInitials}'}</div>
+              <p className="mt-2 max-w-full text-[9px] font-black uppercase tracking-[0.16em]">{'{businessTitle}'}</p>
+              <p className="mt-1 text-[7px] font-bold uppercase tracking-[0.22em]">Official receipt</p>
+            </div>
+          </div>
+          <div className="relative z-10">
           <div className="text-center">
             <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-full border-2 border-slate-900">
               <Store className="h-5 w-5" />
@@ -143,6 +155,7 @@ export function ReceiptModal({ sale, isReprint = false, onClose }: ReceiptModalP
             <p className="mt-1 text-[9px] text-slate-500">Goods once sold are subject to the store's returns policy.</p>
             {activeTenant.receiptFooter && <p className="mt-2 whitespace-pre-line text-[9px] text-slate-600">{activeTenant.receiptFooter}</p>}
             <p className="mt-3 font-mono text-[8px] tracking-[0.18em] text-slate-400">*** {sale.receiptNumber} ***</p>
+          </div>
           </div>
         </div>
       </div>
