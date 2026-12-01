@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
   mpesa_receipt_number text,
   transaction_date text,
   callback_payload jsonb,
+  checkout_payload jsonb,
+  sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','callback_received','succeeded','failed','expired')),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -21,3 +23,6 @@ CREATE INDEX IF NOT EXISTS mpesa_intents_tenant_created_idx
   ON mpesa_payment_intents(tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS mpesa_intents_status_idx
   ON mpesa_payment_intents(status, created_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS mpesa_intents_sale_id_unique_idx
+  ON mpesa_payment_intents(sale_id) WHERE sale_id IS NOT NULL;
