@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db, createPool } from '../../db/index.ts';
 import { auditLogs, branches, payments, saleItems, sales } from '../../db/schema.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
-import { validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
+import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
 import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
@@ -813,6 +813,8 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
         idempotencyKey: 'paybill:' + incoming.id + ':' + allocationKey,
       });
 
+      validatePaybillChangeCoverage(checkout.payments, sale.changeGiven || '0.00');
+
       const updated = await tx.execute(sql`UPDATE mpesa_incoming_transactions
         SET status = 'used', sale_id = ${sale.id}, branch_id = ${branch.id},
             allocation_key = ${allocationKey}, reserved_by = ${req.dbUser!.id}, reserved_at = now(), updated_at = now()
@@ -845,6 +847,7 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
     if (message === 'PAYBILL_AMOUNT_MISMATCH') return res.status(409).json({ error: 'The selected receipt amount must exactly match the M-Pesa payment line.' });
     if (message === 'PAYBILL_REQUIRES_ONE_MPESA_LINE') return res.status(400).json({ error: 'A Paybill receipt must be allocated to exactly one M-Pesa payment line.' });
     if (message === 'PAYBILL_MANUAL_REFERENCE_NOT_ALLOWED') return res.status(400).json({ error: 'Select a confirmed Paybill receipt instead of entering a manual M-Pesa reference.' });
+    if (message === 'PAYBILL_OVERPAYMENT_NO_CASH_CHANGE') return res.status(409).json({ error: 'This checkout would require cash change greater than the cash tender. Reduce the payment amount or use the exact Paybill amount.' });
     if (message === 'BRANCH_NOT_FOUND') return res.status(404).json({ error: 'Selected branch was not found.' });
     if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open a cash register before completing this sale.' });
     if (message === 'UNDERPAID') return res.status(409).json({ error: 'Payment lines do not cover the sale total.' });
