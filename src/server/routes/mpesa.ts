@@ -711,8 +711,10 @@ async function tenantDarajaConfig(tenantId: string) {
     [tenantId]
   );
   const config = result.rows[0];
-  if (!config || !config.is_active) {
-    throw new Error('This business has not completed its own Paybill/Daraja setup.');
+  // STK Push is enabled by a saved tenant Daraja configuration. C2B callback
+  // activation is tracked separately by is_active after Safaricom URL registration.
+  if (!config) {
+    throw new Error('This business has not configured its own Daraja credentials.');
   }
   if (!config.passkey_encrypted) throw new Error('This business has not configured its STK Push passkey.');
   const callbackUrl = process.env.DARAJA_CALLBACK_URL || '';
