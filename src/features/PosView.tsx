@@ -498,7 +498,11 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
         payments: activePayments,
       };
 
-      const mpesaPayment = activePayments.find((payment) => payment.method === 'mpesa');
+      const mpesaPayments = activePayments.filter((payment) => payment.method === 'mpesa');
+      if (mpesaPayments.length > 1) {
+        throw new Error('Use only one M-Pesa payment line per checkout.');
+      }
+      const mpesaPayment = mpesaPayments[0];
       let res: { data: Sale };
       if (mpesaPayment) {
         const phoneNumber = payments.find((payment) => payment.method === 'mpesa' && Number(payment.amount) > 0)?.providerReference.trim();
@@ -521,7 +525,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
         const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
         let finalized: { data: Sale } | null = null;
-        for (let attempt = 0; attempt < 24; attempt += 1) {
+        for (let attempt = 0; attempt < 36; attempt += 1) {
           await wait(5000);
           try {
             await apiFetch('/mpesa/stk-query', {
