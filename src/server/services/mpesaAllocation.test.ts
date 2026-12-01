@@ -56,3 +56,12 @@ test('rejects zero and negative incoming amounts', () => {
     { message: 'PAYBILL_AMOUNT_MISMATCH' },
   );
 });
+
+test('rejects malformed amounts and fractions smaller than one cent', () => {
+  for (const invalid of ['100.001', '1e3', 'NaN', 'Infinity', '100abc']) {
+    assert.throws(
+      () => validatePaybillPaymentLine([{ method: 'mpesa', amount: invalid }], '100.00'),
+      { message: 'PAYBILL_AMOUNT_MISMATCH' },
+    );
+  }
+});
