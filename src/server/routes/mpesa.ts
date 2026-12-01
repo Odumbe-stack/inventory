@@ -726,3 +726,133 @@ async function tenantDarajaConfig(tenantId: string) {
     transactionType: config.transaction_type || (config.account_type === 'till' ? 'CustomerBuyGoodsOnline' : 'CustomerPayBillOnline'),
   };
 }
+
+
+// Allocate a confirmed customer-initiated Paybill/Till receipt to a POS sale.
+// The incoming transaction row is locked and marked used in the same database
+// transaction that creates the sale, sale items, payments, and stock movements.
+mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
+  try {
+    const incomingTransactionId = req.body?.incomingTransactionId;
+    const checkout = req.body?.checkout;
+    if (typeof incomingTransactionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(incomingTransactionId)) {
+      return res.status(400).json({ error: 'Select a valid confirmed M-Pesa receipt.' });
+    }
+    if (!checkout || typeof checkout !== 'object' || !Array.isArray(checkout.items) || checkout.items.length === 0 ||
+        !Array.isArray(checkout.payments) || checkout.payments.length === 0 || typeof checkout.branchId !== 'string') {
+      return res.status(400).json({ error: 'A complete POS checkout is required.' });
+    }
+    if (checkout.payments.some((p: any) => !p || !['cash','mpesa','card','bank_transfer','credit'].includes(p.method) ||
+        !Number.isFinite(Number(p.amount)) || Number(p.amount) <= 0)) {
+      return res.status(400).json({ error: 'Checkout contains an invalid payment line.' });
+    }
+    const mpesaLines = checkout.payments.filter((p: any) => p.method === 'mpesa');
+    if (mpesaLines.length !== 1) {
+      return res.status(400).json({ error: 'A Paybill receipt must be allocated to exactly one M-Pesa payment line.' });
+    }
+    if (checkout.payments.some((p: any) => p.method === 'mpesa' && p.providerReference && p.providerReference.trim())) {
+      return res.status(400).json({ error: 'Do not enter a receipt manually. Select it from confirmed incoming transactions.' });
+    }
+    const branchResult = await pool.query(
+      'SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true LIMIT 1',
+      [checkout.branchId, req.tenant!.id]
+    );
+    if (!branchResult.rowCount) return res.status(404).json({ error: 'Selected branch was not found.' });
+
+    const hasDiscount = Number(checkout.invoiceDiscount || 0) > 0 ||
+      checkout.items.some((item: any) => Number(item?.discount || 0) > 0);
+    if (hasDiscount && !req.permissions!.includes('pos:discount')) {
+      return res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
+    }
+    if (checkout.payments.some((payment: any) => payment.method === 'credit') &&
+        !req.permissions!.includes('customers:credit')) {
+      return res.status(403).json({ error: 'Your role does not have permission to authorize credit sales.' });
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const lockedResult = await tx.execute(sql`SELECT id, tenant_id, branch_id, source, receipt_number,
+          amount, status, sale_id
+        FROM mpesa_incoming_transactions
+        WHERE id = ${incomingTransactionId} AND tenant_id = ${req.tenant!.id}
+        FOR UPDATE`);
+      const incoming = (lockedResult as unknown as { rows: Array<Record<string, any>> }).rows?.[0];
+      if (!incoming) throw new Error('INCOMING_PAYMENT_NOT_FOUND');
+
+      if (incoming.status === 'used' && incoming.sale_id) {
+        const [existingSale] = await tx.select().from(sales)
+          .where(and(eq(sales.id, incoming.sale_id), eq(sales.tenantId, req.tenant!.id)));
+        if (!existingSale) throw new Error('INCOMING_PAYMENT_ALREADY_USED');
+        const [items, paymentRows] = await Promise.all([
+          tx.select().from(saleItems).where(eq(saleItems.saleId, existingSale.id)),
+          tx.select().from(payments).where(eq(payments.saleId, existingSale.id)),
+        ]);
+        return { sale: { ...existingSale, items, payments: paymentRows }, alreadyAllocated: true };
+      }
+      if (incoming.status !== 'available') throw new Error('INCOMING_PAYMENT_ALREADY_USED');
+
+      const selectedAmountCents = Math.round(Number(incoming.amount) * 100);
+      const tenderAmountCents = Math.round(Number(mpesaLines[0].amount) * 100);
+      if (!Number.isSafeInteger(selectedAmountCents) || selectedAmountCents <= 0 ||
+          !Number.isSafeInteger(tenderAmountCents) || tenderAmountCents !== selectedAmountCents) {
+        throw new Error('PAYBILL_AMOUNT_MISMATCH');
+      }
+
+      const [branch] = await tx.select().from(branches)
+        .where(and(eq(branches.id, checkout.branchId), eq(branches.tenantId, req.tenant!.id)));
+      if (!branch) throw new Error('BRANCH_NOT_FOUND');
+
+      const sale = await executeSaleInTransaction(tx, {
+        tenant: req.tenant!,
+        branch,
+        actorUser: req.dbUser!,
+        permissions: req.permissions!,
+        correlationId: req.correlationId,
+        customerId: checkout.customerId || null,
+        items: checkout.items,
+        payments: checkout.payments.map((p: any) => p.method === 'mpesa'
+          ? { ...p, providerReference: incoming.receipt_number }
+          : p),
+        invoiceDiscount: checkout.invoiceDiscount || '0.00',
+        notes: checkout.notes || null,
+        idempotencyKey: 'paybill:' + incoming.id,
+      });
+
+      const updated = await tx.execute(sql`UPDATE mpesa_incoming_transactions
+        SET status = 'used', sale_id = ${sale.id}, branch_id = ${branch.id},
+            reserved_by = ${req.dbUser!.id}, reserved_at = now(), updated_at = now()
+        WHERE id = ${incoming.id} AND tenant_id = ${req.tenant!.id} AND status = 'available'`);
+      const updatedRows = (updated as unknown as { rowCount?: number }).rowCount;
+      if (updatedRows === 0) throw new Error('INCOMING_PAYMENT_ALREADY_USED');
+
+      await tx.insert((await import('../../db/schema.ts')).auditLogs).values({
+        tenantId: req.tenant!.id,
+        branchId: branch.id,
+        actorUserId: req.dbUser!.id,
+        actorEmail: req.dbUser!.email,
+        action: 'MPESA_PAYBILL_ALLOCATED',
+        entityType: 'mpesa_incoming_transaction',
+        entityId: incoming.id,
+        correlationId: req.correlationId || null,
+        summary: { receiptNumber: incoming.receipt_number, amount: incoming.amount, saleId: sale.id },
+      });
+      return { sale, alreadyAllocated: false };
+    });
+
+    return res.status(result.alreadyAllocated ? 200 : 201).json({
+      data: result.sale,
+      alreadyAllocated: result.alreadyAllocated,
+    });
+  } catch (error) {
+    const message = (error as Error)?.message || '';
+    if (message === 'INCOMING_PAYMENT_NOT_FOUND') return res.status(404).json({ error: 'Confirmed M-Pesa receipt not found for this business.' });
+    if (message === 'INCOMING_PAYMENT_ALREADY_USED') return res.status(409).json({ error: 'This M-Pesa receipt has already been allocated to a sale.' });
+    if (message === 'PAYBILL_AMOUNT_MISMATCH') return res.status(409).json({ error: 'The selected receipt amount must exactly match the M-Pesa payment line.' });
+    if (message === 'BRANCH_NOT_FOUND') return res.status(404).json({ error: 'Selected branch was not found.' });
+    if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open a cash register before completing this sale.' });
+    if (message === 'UNDERPAID') return res.status(409).json({ error: 'Payment lines do not cover the sale total.' });
+    if (message === 'CREDIT_NOT_ALLOWED' || message === 'CREDIT_LIMIT_EXCEEDED') return res.status(409).json({ error: 'Customer credit authorization failed.' });
+    if (message.startsWith('INSUFFICIENT_STOCK:')) return res.status(409).json({ error: message.slice('INSUFFICIENT_STOCK:'.length) + ' has insufficient stock.' });
+    console.error('[M-Pesa] Paybill sale allocation failed:', error);
+    return res.status(500).json({ error: 'Unable to allocate this Paybill receipt to the sale.' });
+  }
+});
