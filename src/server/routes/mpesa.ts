@@ -734,9 +734,13 @@ async function tenantDarajaConfig(tenantId: string) {
 mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
   try {
     const incomingTransactionId = req.body?.incomingTransactionId;
+    const allocationKey = String(req.body?.allocationKey || '').trim();
     const checkout = req.body?.checkout;
     if (typeof incomingTransactionId !== 'string' || !/^[0-9a-f-]{36}$/i.test(incomingTransactionId)) {
       return res.status(400).json({ error: 'Select a valid confirmed M-Pesa receipt.' });
+    }
+    if (!/^[0-9a-f-]{36}$/i.test(allocationKey)) {
+      return res.status(400).json({ error: 'A valid checkout idempotency key is required.' });
     }
     if (!checkout || typeof checkout !== 'object' || !Array.isArray(checkout.items) || checkout.items.length === 0 ||
         !Array.isArray(checkout.payments) || checkout.payments.length === 0 || typeof checkout.branchId !== 'string') {
@@ -771,14 +775,14 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
 
     const result = await db.transaction(async (tx) => {
       const lockedResult = await tx.execute(sql`SELECT id, tenant_id, branch_id, source, receipt_number,
-          amount, status, sale_id
+          amount, status, sale_id, allocation_key
         FROM mpesa_incoming_transactions
         WHERE id = ${incomingTransactionId} AND tenant_id = ${req.tenant!.id}
         FOR UPDATE`);
       const incoming = (lockedResult as unknown as { rows: Array<Record<string, any>> }).rows?.[0];
       if (!incoming) throw new Error('INCOMING_PAYMENT_NOT_FOUND');
 
-      if (incoming.status === 'used' && incoming.sale_id) {
+      if (incoming.status === 'used' && incoming.sale_id && incoming.allocation_key === allocationKey) {
         const [existingSale] = await tx.select().from(sales)
           .where(and(eq(sales.id, incoming.sale_id), eq(sales.tenantId, req.tenant!.id)));
         if (!existingSale) throw new Error('INCOMING_PAYMENT_ALREADY_USED');
@@ -814,12 +818,12 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
           : p),
         invoiceDiscount: checkout.invoiceDiscount || '0.00',
         notes: checkout.notes || null,
-        idempotencyKey: 'paybill:' + incoming.id,
+        idempotencyKey: 'paybill:' + incoming.id + ':' + allocationKey,
       });
 
       const updated = await tx.execute(sql`UPDATE mpesa_incoming_transactions
         SET status = 'used', sale_id = ${sale.id}, branch_id = ${branch.id},
-            reserved_by = ${req.dbUser!.id}, reserved_at = now(), updated_at = now()
+            allocation_key = ${allocationKey}, reserved_by = ${req.dbUser!.id}, reserved_at = now(), updated_at = now()
         WHERE id = ${incoming.id} AND tenant_id = ${req.tenant!.id} AND status = 'available'`);
       const updatedRows = (updated as unknown as { rowCount?: number }).rowCount;
       if (updatedRows === 0) throw new Error('INCOMING_PAYMENT_ALREADY_USED');
