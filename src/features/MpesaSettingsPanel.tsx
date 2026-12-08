@@ -135,11 +135,11 @@ export function MpesaSettingsPanel() {
                 <input required type="password" autoComplete="new-password" value={consumerSecret} onChange={e => setConsumerSecret(e.target.value)} placeholder="Paste Daraja consumer secret" className={fieldClass} />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Lipa Na M-Pesa passkey (required for STK Push; leave blank to retain the saved passkey)</label>
-                <input type="password" autoComplete="new-password" required={!config} value={passkey} onChange={e => setPasskey(e.target.value)} placeholder="Paste business passkey" className={fieldClass} />
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">Lipa Na M-Pesa passkey (optional for Paybill/Till receipts; required only for STK Push)</label>
+                <input type="password" autoComplete="new-password" required={!config} value={passkey} onChange={e => setPasskey(e.target.value)} placeholder="Paste passkey if enabling STK Push" className={fieldClass} />
               </div>
               <div className="md:col-span-2 xl:col-span-3 flex flex-wrap items-center gap-3">
-                <button type="submit" disabled={saving || !shortcode || !consumerKey || !consumerSecret || (!config && !passkey)} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 px-4 py-2.5 text-sm font-semibold text-white">
+                <button type="submit" disabled={saving || !shortcode || !consumerKey || !consumerSecret} className="inline-flex items-center gap-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 px-4 py-2.5 text-sm font-semibold text-white">
                   {saving && <Loader2 className="w-4 h-4 animate-spin" />}{saving ? 'Encrypting & saving…' : 'Save encrypted credentials'}
                 </button>
                 {config && <button type="button" onClick={loadConfig} disabled={loading} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50">Refresh status</button>}
