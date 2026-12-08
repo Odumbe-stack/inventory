@@ -612,7 +612,6 @@ mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, req
     const passkey = String(req.body?.passkey || '').trim();
     if (!/^\d{5,7}$/.test(shortcode)) return res.status(400).json({ error: 'Enter a valid 5–7 digit business shortcode.' });
     if (!consumerKey || !consumerSecret) return res.status(400).json({ error: 'Daraja consumer key and consumer secret are required.' });
-    if (environment === 'production' && !passkey) return res.status(400).json({ error: 'Production STK Push requires the business passkey.' });
     const encryptedKey = encryptMpesaSecret(consumerKey);
     const encryptedSecret = encryptMpesaSecret(consumerSecret);
     const encryptedPasskey = passkey ? encryptMpesaSecret(passkey) : null;
