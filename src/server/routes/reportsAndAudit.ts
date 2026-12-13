@@ -35,7 +35,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { fromCents, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
-import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
 
 export const reportsAndAuditRouter = Router();
 
@@ -43,6 +43,9 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
   try {
     const tenantId = req.tenant!.id;
     const branchId = (req.query.branchId as string) || '';
+    if (branchId && !canAccessBranch(req, branchId)) {
+      return res.status(403).json({ error: 'You are not assigned to this branch.' });
+    }
     const startDate = (req.query.startDate as string) || '';
     const endDate = (req.query.endDate as string) || '';
 
@@ -53,7 +56,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       .orderBy(desc(sales.createdAt));
 
     const filteredSales = allSales.filter((s) => {
-      if (branchId && s.branchId !== branchId) return false;
+      if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
       const d = s.createdAt.toISOString().slice(0, 10);
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
@@ -66,7 +69,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     const allReturns = await db.select().from(returns).where(eq(returns.tenantId, tenantId));
     const filteredReturns = allReturns.filter((r) => {
-      if (branchId && r.branchId !== branchId) return false;
+      if (branchId ? r.branchId !== branchId : !canAccessBranch(req, r.branchId)) return false;
       const d = r.createdAt.toISOString().slice(0, 10);
       if (startDate && d < startDate) return false;
       if (endDate && d > endDate) return false;
@@ -79,7 +82,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     const allExpenses = await db.select().from(expenses).where(eq(expenses.tenantId, tenantId));
     const filteredExpenses = allExpenses.filter((e) => {
-      if (branchId && e.branchId !== branchId) return false;
+      if (branchId ? e.branchId !== branchId : !canAccessBranch(req, e.branchId)) return false;
       if (startDate && e.expenseDate < startDate) return false;
       if (endDate && e.expenseDate > endDate) return false;
       return true;
@@ -126,7 +129,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       .innerJoin(unitsOfMeasure, eq(products.baseUnitId, unitsOfMeasure.id))
       .where(and(eq(inventoryBalances.tenantId, tenantId), eq(products.isArchived, false)));
 
-    const scopedBalances = branchId ? balRows.filter((b) => b.branchId === branchId) : balRows;
+    const scopedBalances = balRows.filter((b) => branchId ? b.branchId === branchId : canAccessBranch(req, b.branchId));
 
     let inventoryValuationCents = 0;
     const lowStockAlerts: Array<{
@@ -240,12 +243,15 @@ reportsAndAuditRouter.get(
     try {
       const tenantId = req.tenant!.id;
       const branchId = (req.query.branchId as string) || '';
+      if (branchId && !canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
       const startDate = (req.query.startDate as string) || '';
       const endDate = (req.query.endDate as string) || '';
 
       const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
       const filteredSales = allSales.filter((s) => {
-        if (branchId && s.branchId !== branchId) return false;
+        if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
         const d = s.createdAt.toISOString().slice(0, 10);
         if (startDate && d < startDate) return false;
         if (endDate && d > endDate) return false;
@@ -261,7 +267,7 @@ reportsAndAuditRouter.get(
       const scopedRetIds = new Set(
         allRets
           .filter((r) => {
-            if (branchId && r.branchId !== branchId) return false;
+            if (branchId ? r.branchId !== branchId : !canAccessBranch(req, r.branchId)) return false;
             const d = r.createdAt.toISOString().slice(0, 10);
             if (startDate && d < startDate) return false;
             if (endDate && d > endDate) return false;
@@ -343,7 +349,7 @@ reportsAndAuditRouter.get(
       const allExpenses = await db.select().from(expenses).where(eq(expenses.tenantId, tenantId));
       const totalExpensesCents = allExpenses
         .filter((e) => {
-          if (branchId && e.branchId !== branchId) return false;
+          if (branchId ? e.branchId !== branchId : !canAccessBranch(req, e.branchId)) return false;
           if (startDate && e.expenseDate < startDate) return false;
           if (endDate && e.expenseDate > endDate) return false;
           return true;
@@ -401,7 +407,11 @@ reportsAndAuditRouter.get(
         .innerJoin(branches, eq(inventoryBalances.branchId, branches.id))
         .innerJoin(unitsOfMeasure, eq(products.baseUnitId, unitsOfMeasure.id))
         .leftJoin(categories, eq(products.categoryId, categories.id))
-        .where(and(eq(inventoryBalances.tenantId, tenantId), eq(products.isArchived, false)))
+        .where(and(
+          eq(inventoryBalances.tenantId, tenantId),
+          eq(products.isArchived, false),
+          ...(req.branchAccessAll ? [] : [inArray(inventoryBalances.branchId, req.branchIds || [])])
+        ))
         .orderBy(branches.code, products.name);
 
       const enriched = rows.map((r) => {
@@ -440,7 +450,12 @@ reportsAndAuditRouter.get(
       const rows = await db
         .select()
         .from(auditLogs)
-        .where(eq(auditLogs.tenantId, tenantId))
+        .where(and(
+          eq(auditLogs.tenantId, tenantId),
+          ...(req.branchAccessAll
+            ? []
+            : [inArray(auditLogs.branchId, req.branchIds || [])])
+        ))
         .orderBy(desc(auditLogs.createdAt))
         .limit(250);
 
