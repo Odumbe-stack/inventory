@@ -39,7 +39,7 @@ import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTe
 
 export const reportsAndAuditRouter = Router();
 
-reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContext, requirePermission('reports:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const branchId = (req.query.branchId as string) || '';
