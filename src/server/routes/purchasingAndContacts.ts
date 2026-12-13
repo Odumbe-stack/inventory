@@ -189,7 +189,7 @@ purchasingAndContactsRouter.patch(
 );
 
 // --- PURCHASE ORDERS & GOODS RECEIVING ---
-purchasingAndContactsRouter.get('/purchase-orders', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+purchasingAndContactsRouter.get('/purchase-orders', requireAuth, requireTenantContext, requirePermission('purchasing:receive'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const poRows = await db
@@ -1035,7 +1035,7 @@ purchasingAndContactsRouter.post(
 );
 
 // --- CUSTOMERS & CREDIT ---
-purchasingAndContactsRouter.get('/customers', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+purchasingAndContactsRouter.get('/customers', requireAuth, requireTenantContext, requirePermission('customers:manage'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const custRows = await db
@@ -1161,7 +1161,7 @@ purchasingAndContactsRouter.post(
 );
 
 // --- EXPENSES ---
-purchasingAndContactsRouter.get('/expenses', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+purchasingAndContactsRouter.get('/expenses', requireAuth, requireTenantContext, requirePermission('expenses:manage'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const rows = await db
