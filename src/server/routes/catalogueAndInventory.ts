@@ -1104,18 +1104,25 @@ catalogueAndInventoryRouter.post(
             throw new Error('INVALID_QUANTITY');
           }
 
-          let [bal] = await tx
+          await tx
+            .insert(inventoryBalances)
+            .values({ tenantId, branchId, productId, quantity: '0.00' })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+
+          const [bal] = await tx
             .select()
             .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenantId),
-                eq(inventoryBalances.branchId, branchId),
-                eq(inventoryBalances.productId, productId)
-              )
-            );
+            .where(and(
+              eq(inventoryBalances.tenantId, tenantId),
+              eq(inventoryBalances.branchId, branchId),
+              eq(inventoryBalances.productId, productId),
+            ))
+            .for('update');
 
-          const currentMilli = bal ? toMilli(bal.quantity) : 0;
+          if (!bal) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+          const currentMilli = toMilli(bal.quantity);
           const inputMilli = toMilli(rawQty);
           if (!prod.allowDecimalQuantity && !isWholeMilli(inputMilli)) {
             throw new Error('DECIMAL_QTY_DISALLOWED');
@@ -1127,17 +1134,7 @@ catalogueAndInventoryRouter.post(
             throw new Error('NEGATIVE_STOCK_DISALLOWED');
           }
 
-          if (!bal && (mode === 'set' || deltaMilli !== 0)) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({
-                tenantId,
-                branchId,
-                productId,
-                quantity: fromMilli(targetMilli),
-              })
-              .returning();
-          } else if (bal && deltaMilli !== 0) {
+          if (deltaMilli !== 0) {
             await tx
               .update(inventoryBalances)
               .set({
