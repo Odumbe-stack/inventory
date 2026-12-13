@@ -971,7 +971,8 @@ catalogueAndInventoryRouter.patch(
           const bals = await tx
             .select()
             .from(inventoryBalances)
-            .where(and(eq(inventoryBalances.tenantId, tenantId), eq(inventoryBalances.productId, productId)));
+            .where(and(eq(inventoryBalances.tenantId, tenantId), eq(inventoryBalances.productId, productId)))
+            .for('update');
 
           const prevCode = validUnitMap.get(existing.baseUnitId) || 'OLD';
           const nextCode = validUnitMap.get(nextBaseUnitId) || 'NEW';
