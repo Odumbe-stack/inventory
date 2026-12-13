@@ -391,6 +391,7 @@ purchasingAndContactsRouter.post(
           .from(purchaseOrders)
           .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)))
           .for('update');
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         if (!po || !canAccessBranch(req, po.branchId)) throw new Error('PO_NOT_FOUND');
         if (po.status === 'received' || po.status === 'cancelled') {
           throw new Error('PO_CLOSED');
