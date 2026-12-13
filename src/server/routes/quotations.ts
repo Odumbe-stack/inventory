@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -14,7 +14,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
-import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 import { executeSaleInTransaction, getTenantInitials } from '../services/saleExecution.ts';
 
 export const quotationsRouter = Router();
@@ -197,8 +197,12 @@ quotationsRouter.get('/quotations', requireAuth, requireTenantContext, async (re
     const branchId = typeof req.query.branchId === 'string' ? req.query.branchId.trim() : '';
 
     const conditions = [eq(quotations.tenantId, tenantId)];
+    if (branchId && !canAccessBranch(req, branchId)) {
+      return res.status(403).json({ error: 'You are not assigned to this branch.' });
+    }
     if (status && status !== 'all') conditions.push(eq(quotations.status, status));
     if (branchId) conditions.push(eq(quotations.branchId, branchId));
+    else if (!req.branchAccessAll) conditions.push(inArray(quotations.branchId, req.branchIds || []));
 
     const quoteRows = await db
       .select()
@@ -225,6 +229,9 @@ quotationsRouter.get('/quotations/:id', requireAuth, requireTenantContext, async
       .where(and(eq(quotations.id, req.params.id), eq(quotations.tenantId, tenantId)));
 
     if (!quote) return res.status(404).json({ error: 'Quotation not found.' });
+    if (!canAccessBranch(req, quote.branchId)) {
+      return res.status(404).json({ error: 'Quotation not found.' });
+    }
 
     const [enriched] = await enrichQuotations(tenantId, [quote]);
     res.json({ data: enriched });
@@ -262,6 +269,9 @@ quotationsRouter.post(
 
       const branch = await verifyBranchBelongsToTenant(tenant.id, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       if (customerId) {
         const [cust] = await db
@@ -402,6 +412,9 @@ quotationsRouter.patch(
         .where(and(eq(quotations.id, req.params.id), eq(quotations.tenantId, tenant.id)));
 
       if (!existing) return res.status(404).json({ error: 'Quotation not found.' });
+      if (!canAccessBranch(req, existing.branchId)) {
+        return res.status(404).json({ error: 'Quotation not found.' });
+      }
       if (existing.status === 'converted') {
         return res.status(409).json({
           error: 'This quotation has already been finalized to a sale and cannot be modified.',
@@ -648,6 +661,9 @@ quotationsRouter.post(
         if (quote.status === 'cancelled') throw new Error('QUOTATION_CANCELLED');
 
         const targetBranchId = overrideBranchId || quote.branchId;
+      if (!canAccessBranch(req, quote.branchId) || !canAccessBranch(req, targetBranchId)) {
+        return res.status(403).json({ error: 'You are not assigned to the selected branch.' });
+      }
         const branch = await verifyBranchBelongsToTenant(tenant.id, targetBranchId);
         if (!branch) throw new Error('BRANCH_NOT_FOUND');
 
