@@ -95,8 +95,17 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .where(and(eq(tenantUsers.email, dbUser.email), eq(tenantUsers.status, 'active')));
 
     const requestedTenantId = req.headers['x-tenant-id'] as string | undefined;
-    const activeMembership =
-      memberships.find((m) => m.tenantId === requestedTenantId) || memberships[0];
+    const requestedMembership = requestedTenantId
+      ? memberships.find((m) => m.tenantId === requestedTenantId)
+      : undefined;
+
+    // Never silently fall back to another business when the client explicitly
+    // requests a tenant. This keeps /me consistent with requireTenantContext.
+    if (requestedTenantId && !requestedMembership) {
+      return res.status(403).json({ error: 'Access denied for the requested business tenant.' });
+    }
+
+    const activeMembership = requestedMembership || memberships[0];
 
     if (!activeMembership) {
       return res.status(403).json({ error: 'No active business membership.' });
@@ -106,6 +115,10 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .select()
       .from(tenants)
       .where(eq(tenants.id, activeMembership.tenantId));
+
+    if (!activeTenant || activeTenant.status !== 'active') {
+      return res.status(403).json({ error: 'Business account is inactive or unavailable.' });
+    }
 
     const tenantBranches = await db
       .select()
