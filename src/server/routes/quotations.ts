@@ -415,6 +415,9 @@ quotationsRouter.patch(
       if (!canAccessBranch(req, existing.branchId)) {
         return res.status(404).json({ error: 'Quotation not found.' });
       }
+      if (!canAccessBranch(req, existing.branchId)) {
+        return res.status(404).json({ error: 'Quotation not found.' });
+      }
       if (existing.status === 'converted') {
         return res.status(409).json({
           error: 'This quotation has already been finalized to a sale and cannot be modified.',
