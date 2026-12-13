@@ -647,11 +647,10 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, requirePermis
     const tenantId = req.tenant!.id;
     const branchId = req.query.branchId as string | undefined;
 
-    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
-
     if (branchId && !canAccessBranch(req, branchId)) {
       return res.status(403).json({ error: 'You are not assigned to this branch.' });
     }
+    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
     const conditions = [eq(sales.tenantId, tenantId)];
     if (branchId) conditions.push(eq(sales.branchId, branchId));
     else if (!req.branchAccessAll) {
@@ -1552,7 +1551,7 @@ posAndSalesRouter.post(
 posAndSalesRouter.get('/returns', requireAuth, requireTenantContext, requirePermission('returns:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
-    await reconcileCreditReturnsForTenant(tenantId);
+    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
 
     const rows = await db
       .select()
