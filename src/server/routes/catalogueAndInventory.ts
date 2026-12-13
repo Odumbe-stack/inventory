@@ -566,6 +566,11 @@ catalogueAndInventoryRouter.post(
           error: `"${name.trim()}" does not allow decimal quantities. Reorder threshold must be a whole number.`,
         });
       }
+      if (!req.branchAccessAll && Array.isArray(openingStock) && openingStock.some((entry: { branchId?: string }) =>
+        typeof entry.branchId !== 'string' || !canAccessBranch(req, entry.branchId)
+      )) {
+        return res.status(403).json({ error: 'Opening stock can only be initialized for your assigned branches.' });
+      }
       if (!allowDecimals && Array.isArray(openingStock)) {
         for (const o of openingStock) {
           const openMilli = Math.max(0, toMilli(o?.quantity));
@@ -1349,6 +1354,9 @@ catalogueAndInventoryRouter.post(
         if (!validBranch) {
           return res.status(404).json({ error: 'Selected opening stock branch not found.' });
         }
+        if (!canAccessBranch(req, branchId)) {
+          return res.status(403).json({ error: 'You are not assigned to the selected opening stock branch.' });
+        }
       }
 
       const mode = conflictMode === 'update' ? 'update' : 'skip';
@@ -1364,7 +1372,9 @@ catalogueAndInventoryRouter.post(
         const prodBySku = new Map(existingProds.map((p) => [p.sku.trim().toUpperCase(), p]));
 
         const tenantBranches = await tx.select().from(branches).where(eq(branches.tenantId, tenantId));
-        const targetBranchId = branchId || tenantBranches[0]?.id || null;
+        const targetBranchId = branchId || (
+          req.branchAccessAll ? tenantBranches[0]?.id : req.branchIds?.[0]
+        ) || null;
 
         let createdCount = 0;
         let updatedCount = 0;
@@ -1860,7 +1870,14 @@ catalogueAndInventoryRouter.get(
         eq(auditLogs.tenantId, tenantId),
         eq(auditLogs.entityId, productId),
       ];
-      if (branchId) auditConds.push(or(eq(auditLogs.branchId, branchId), sql`${auditLogs.branchId} IS NULL`)!);
+      if (branchId) {
+        auditConds.push(or(eq(auditLogs.branchId, branchId), sql`${auditLogs.branchId} IS NULL`)!);
+      } else if (!req.branchAccessAll) {
+        auditConds.push(or(
+          inArray(auditLogs.branchId, req.branchIds || []),
+          sql`${auditLogs.branchId} IS NULL`
+        )!);
+      }
 
       const auditRows = await db
         .select()
@@ -1984,7 +2001,11 @@ catalogueAndInventoryRouter.get(
       });
 
       const transfersHistory = trfRows
-        .filter((t) => !branchId || t.fromBranchId === branchId || t.toBranchId === branchId)
+        .filter((t) => branchId
+          ? t.fromBranchId === branchId || t.toBranchId === branchId
+          : req.branchAccessAll || (
+              canAccessBranch(req, t.fromBranchId) && canAccessBranch(req, t.toBranchId)
+            ))
         .map((t) => {
           const fromBr = branchMap.get(t.fromBranchId);
           const toBr = branchMap.get(t.toBranchId);
