@@ -1032,34 +1032,33 @@ posAndSalesRouter.patch(
           const oldBaseMilli = toMilli(oldItem.baseQuantity);
           if (oldBaseMilli <= 0) continue;
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenant.id),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, oldItem.productId)
-              )
-            );
-
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({
-                tenantId: tenant.id,
-                branchId: sale.branchId,
-                productId: oldItem.productId,
-                quantity: '0.00',
-              })
-              .returning();
-          }
-
-          const restoredQtyMilli = toMilli(bal.quantity) + oldBaseMilli;
           await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId: tenant.id,
+              branchId: sale.branchId,
+              productId: oldItem.productId,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(restoredQtyMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} + ${fromMilli(oldBaseMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(inventoryBalances.tenantId, tenant.id),
+              eq(inventoryBalances.branchId, sale.branchId),
+              eq(inventoryBalances.productId, oldItem.productId),
+            ))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+          const restoredQtyMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId: tenant.id,
@@ -1138,33 +1137,17 @@ posAndSalesRouter.patch(
             throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
           }
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenant.id),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, prod.id)
-              )
-            );
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({
-                tenantId: tenant.id,
-                branchId: sale.branchId,
-                productId: prod.id,
-                quantity: '0.00',
-              })
-              .returning();
-          }
-
-          const availableMilli = toMilli(bal.quantity);
-          const nextBalMilli = availableMilli - baseQtyMilli;
-          if (!tenant.allowNegativeStock && nextBalMilli < 0) {
-            throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
-          }
+          await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId: tenant.id,
+              branchId: sale.branchId,
+              productId: prod.id,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
 
           const requestedPriceCents =
             rawItem.unitPrice !== undefined && rawItem.unitPrice !== null && rawItem.unitPrice !== ''
@@ -1195,10 +1178,25 @@ posAndSalesRouter.patch(
           lineDiscountsTotalCents += lineDiscountCents;
           taxTotalCents += lineTaxCents;
 
-          await tx
+          const deductionConditions = [
+            eq(inventoryBalances.tenantId, tenant.id),
+            eq(inventoryBalances.branchId, sale.branchId),
+            eq(inventoryBalances.productId, prod.id),
+          ];
+          if (!tenant.allowNegativeStock) {
+            deductionConditions.push(sql`${inventoryBalances.quantity} >= ${fromMilli(baseQtyMilli)}`);
+          }
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(nextBalMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} - ${fromMilli(baseQtyMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(...deductionConditions))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
+          const nextBalMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId: tenant.id,
@@ -1753,24 +1751,35 @@ posAndSalesRouter.post(
             .set({ returnedQty: fromMilli(newReturnedMilli) })
             .where(eq(saleItems.id, line.saleItem.id));
 
-          const [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenantId),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, line.saleItem.productId)
-              )
-            );
+          await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId,
+              branchId: sale.branchId,
+              productId: line.saleItem.productId,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
 
           if (line.condition === 'sellable') {
             // Return sellable goods to available stock (T-010)
-            const nextQtyMilli = toMilli(bal.quantity) + line.baseQtyMilli;
-            await tx
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ quantity: fromMilli(nextQtyMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                quantity: sql`${inventoryBalances.quantity} + ${fromMilli(line.baseQtyMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, sale.branchId),
+                eq(inventoryBalances.productId, line.saleItem.productId),
+              ))
+              .returning({ quantity: inventoryBalances.quantity });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const nextQtyMilli = toMilli(updatedBalance.quantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
@@ -1786,18 +1795,31 @@ posAndSalesRouter.post(
             });
           } else {
             // Damaged item moves to damaged/quarantine, NOT added to sellable stock (T-011)
-            const nextDamagedMilli = toMilli(bal.damagedQuantity) + line.baseQtyMilli;
-            await tx
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ damagedQuantity: fromMilli(nextDamagedMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                damagedQuantity: sql`${inventoryBalances.damagedQuantity} + ${fromMilli(line.baseQtyMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, sale.branchId),
+                eq(inventoryBalances.productId, line.saleItem.productId),
+              ))
+              .returning({
+                quantity: inventoryBalances.quantity,
+                damagedQuantity: inventoryBalances.damagedQuantity,
+              });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const nextDamagedMilli = toMilli(updatedBalance.damagedQuantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
               branchId: sale.branchId,
               productId: line.saleItem.productId,
               quantityDelta: '0.00',
-              balanceAfter: bal.quantity,
+              balanceAfter: updatedBalance.quantity,
               movementType: 'return_damaged',
               sourceType: 'return',
               sourceId: ret.id,
