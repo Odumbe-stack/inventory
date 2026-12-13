@@ -85,6 +85,7 @@ export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
   accountant: [
     'inventory:view',
     'customers:manage',
+    'customers:credit',
     'sales:view',
     'returns:view',
     'expenses:manage',
