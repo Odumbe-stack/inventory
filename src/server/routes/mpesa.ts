@@ -6,7 +6,7 @@ import { auditLogs, branches, payments, products, productUnits, saleItems, sales
 import { isWholeMilli, multiplyQtyByFactor, toMilli } from '../decimal.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
-import { AuthRequest, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
 const pool = createPool();
@@ -158,6 +158,9 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
 
     const branch = await pool.query('SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true', [branchId, req.tenant!.id]);
     if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
+    if (!canAccessBranch(req, branchId)) {
+      return res.status(403).json({ error: 'You are not assigned to this branch.' });
+    }
 
     const accountReference = 'HIMS-' + Date.now().toString(36).toUpperCase();
     const callbackToken = randomBytes(32).toString('hex');
@@ -271,7 +274,7 @@ mpesaRouter.get('/mpesa/intents/:checkoutRequestId', requireAuth, requireTenantC
   try {
     const checkoutRequestId = req.params.checkoutRequestId;
     const result = await pool.query(
-      `SELECT checkout_request_id, amount, phone_number, account_reference,
+      `SELECT checkout_request_id, branch_id, amount, phone_number, account_reference,
               status, result_code, result_description, mpesa_receipt_number,
               transaction_date, (callback_payload IS NOT NULL) AS has_callback,
               created_at, updated_at
@@ -280,7 +283,9 @@ mpesaRouter.get('/mpesa/intents/:checkoutRequestId', requireAuth, requireTenantC
        LIMIT 1`,
       [checkoutRequestId, req.tenant!.id]
     );
-    if (!result.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    if (!result.rowCount || !canAccessBranch(req, result.rows[0].branch_id)) {
+      return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    }
     return res.json({ data: result.rows[0] });
   } catch (error) {
     console.error('[M-Pesa] Payment intent lookup failed:', error);
@@ -297,7 +302,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
       return res.status(400).json({ error: 'checkoutRequestId is required.' });
     }
     const intentResult = await pool.query(
-      `SELECT checkout_request_id, status, result_code, result_description,
+      `SELECT checkout_request_id, branch_id, status, result_code, result_description,
               mpesa_receipt_number, transaction_date,
               (callback_payload IS NOT NULL) AS has_callback
        FROM mpesa_payment_intents
@@ -305,7 +310,9 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
        LIMIT 1`,
       [checkoutRequestId, req.tenant!.id]
     );
-    if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    if (!intentResult.rowCount || !canAccessBranch(req, intentResult.rows[0].branch_id)) {
+      return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    }
     const intentRow = intentResult.rows[0];
 
     // If the payment intent is already finalized (succeeded with callback, or failed/expired),
@@ -443,7 +450,9 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
        LIMIT 1`,
       [checkoutRequestId, req.tenant!.id]
     );
-    if (!intentResult.rowCount) return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    if (!intentResult.rowCount || !canAccessBranch(req, intentResult.rows[0].branch_id)) {
+      return res.status(404).json({ error: 'M-Pesa payment request not found.' });
+    }
     const intent = intentResult.rows[0];
 
     if (intent.sale_id) {
@@ -779,20 +788,36 @@ mpesaRouter.get('/mpesa/incoming-transactions', requireAuth, requireTenantContex
     if (branchId) {
       const branch = await pool.query('SELECT id FROM branches WHERE id = $1 AND tenant_id = $2 AND is_active = true', [branchId, req.tenant!.id]);
       if (!branch.rowCount) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
     }
     const status = typeof req.query.status === 'string' && ['available','reserved','used','reversed','review'].includes(req.query.status)
       ? req.query.status : 'available';
-    const result = await pool.query(
-      `SELECT id, source, receipt_number AS "receiptNumber", amount,
-              phone_number AS "phoneNumber", account_reference AS "accountReference",
-              transaction_time AS "transactionTime", status, branch_id AS "branchId", created_at AS "createdAt"
-       FROM mpesa_incoming_transactions
-       WHERE tenant_id = $1 AND status = $2
-         AND ($3 = '' OR branch_id IS NULL OR branch_id = $3::uuid)
-       ORDER BY transaction_time DESC NULLS LAST, created_at DESC
-       LIMIT 100`,
-      [req.tenant!.id, status, branchId]
-    );
+    const result = req.branchAccessAll
+      ? await pool.query(
+          `SELECT id, source, receipt_number AS "receiptNumber", amount,
+                  phone_number AS "phoneNumber", account_reference AS "accountReference",
+                  transaction_time AS "transactionTime", status, branch_id AS "branchId", created_at AS "createdAt"
+           FROM mpesa_incoming_transactions
+           WHERE tenant_id = $1 AND status = $2
+             AND ($3 = '' OR branch_id IS NULL OR branch_id = $3::uuid)
+           ORDER BY transaction_time DESC NULLS LAST, created_at DESC
+           LIMIT 100`,
+          [req.tenant!.id, status, branchId]
+        )
+      : await pool.query(
+          `SELECT id, source, receipt_number AS "receiptNumber", amount,
+                  phone_number AS "phoneNumber", account_reference AS "accountReference",
+                  transaction_time AS "transactionTime", status, branch_id AS "branchId", created_at AS "createdAt"
+           FROM mpesa_incoming_transactions
+           WHERE tenant_id = $1 AND status = $2
+             AND (branch_id IS NULL OR branch_id = ANY($3::uuid[]))
+             AND ($4 = '' OR branch_id IS NULL OR branch_id = $4::uuid)
+           ORDER BY transaction_time DESC NULLS LAST, created_at DESC
+           LIMIT 100`,
+          [req.tenant!.id, status, req.branchIds || [], branchId]
+        );
     return res.json({ data: result.rows });
   } catch (error) {
     console.error('[M-Pesa] Incoming transaction list failed:', error);
@@ -972,6 +997,9 @@ mpesaRouter.post('/mpesa/complete-paybill-sale', requireAuth, requireTenantConte
       [checkout.branchId, req.tenant!.id]
     );
     if (!branchResult.rowCount) return res.status(404).json({ error: 'Selected branch was not found.' });
+    if (!canAccessBranch(req, checkout.branchId)) {
+      return res.status(403).json({ error: 'You are not assigned to the selected branch.' });
+    }
 
     const hasDiscount = Number(checkout.invoiceDiscount || 0) > 0 ||
       checkout.items.some((item: any) => Number(item?.discount || 0) > 0);
