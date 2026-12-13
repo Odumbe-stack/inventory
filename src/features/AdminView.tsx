@@ -13,6 +13,8 @@ interface StaffRow {
   role: string;
   status: string;
   permissions: string[];
+  branchIds?: string[];
+  defaultBranchId?: string | null;
   createdAt: string;
 }
 
@@ -37,6 +39,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   const [staffEmail, setStaffEmail] = useState('');
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState('cashier');
+  const [staffBranchIds, setStaffBranchIds] = useState<string[]>([]);
   const [staffAllowSaleEdit, setStaffAllowSaleEdit] = useState(false);
   const [staffAllowRegister, setStaffAllowRegister] = useState(false);
 
@@ -73,6 +76,12 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (staffBranchIds.length === 0 && branches.length > 0) {
+      setStaffBranchIds([branches[0].id]);
+    }
+  }, [branches, staffBranchIds.length]);
 
   useEffect(() => {
     if (activeTenant) {
@@ -118,6 +127,8 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
           email: staffEmail,
           displayName: staffName,
           role: staffRole,
+          branchIds: ['owner', 'manager'].includes(staffRole) ? [] : staffBranchIds,
+          defaultBranchId: staffBranchIds[0] || null,
           authorizeSaleEdit: isOwner ? staffAllowSaleEdit : false,
           authorizeRegisterManage: staffAllowRegister,
         }),
@@ -127,6 +138,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
       setStaffName('');
       setStaffAllowSaleEdit(false);
       setStaffAllowRegister(false);
+      setStaffBranchIds(branches[0]?.id ? [branches[0].id] : []);
       await loadAdminData();
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to add staff member.', 'error');
@@ -135,7 +147,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
 
   const handleUpdateStaff = async (
     id: string,
-    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean }
+    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean; branchIds?: string[]; defaultBranchId?: string | null }
   ) => {
     try {
       await apiFetch(`/users/${id}`, {
@@ -288,6 +300,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                     <th className="px-4 py-3 font-medium">Staff Member</th>
                     <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 font-medium">Assigned Branches</th>
                     <th className="px-4 py-3 font-medium">Register Access</th>
                     <th className="px-4 py-3 font-medium">Edit Sales Access</th>
                     <th className="px-4 py-3 font-medium">Status</th>
@@ -337,6 +350,31 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             <option value="procurement">Procurement</option>
                             <option value="accountant">Accountant</option>
                           </select>
+                        </td>
+                        <td className="px-4 py-3 min-w-48">
+                          {['owner', 'manager'].includes(s.role) ? (
+                            <span className="text-[11px] font-semibold text-teal-800">All branches</span>
+                          ) : (
+                            <select
+                              multiple
+                              aria-label={`Assigned branches for ${s.displayName}`}
+                              value={s.branchIds || []}
+                              onChange={(e) => {
+                                const nextIds = Array.from(e.target.selectedOptions, (option) => option.value);
+                                handleUpdateStaff(s.id, {
+                                  branchIds: nextIds,
+                                  defaultBranchId: nextIds.includes(s.defaultBranchId || '')
+                                    ? s.defaultBranchId
+                                    : nextIds[0] || null,
+                                });
+                              }}
+                              className="w-40 min-h-16 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                            >
+                              {branches.map((branch) => (
+                                <option key={branch.id} value={branch.id}>{branch.name}</option>
+                              ))}
+                            </select>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           {hasRoleDefaultRegister ? (
@@ -510,6 +548,23 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                 {isOwner && <option value="owner">Owner</option>}
               </select>
             </div>
+            {!['owner', 'manager'].includes(staffRole) && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Assigned Branches</label>
+                <select
+                  multiple
+                  required
+                  value={staffBranchIds}
+                  onChange={(e) => setStaffBranchIds(Array.from(e.target.selectedOptions, (option) => option.value))}
+                  className="w-full min-h-24 border border-slate-300 rounded-lg px-2 py-2 text-xs"
+                >
+                  {branches.map((branch) => (
+                    <option key={branch.id} value={branch.id}>{branch.name}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-500">Hold Ctrl (Windows) or Command (Mac) to select multiple branches.</p>
+              </div>
+            )}
             {!['owner', 'cashier', 'manager'].includes(staffRole) && (
               <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5 cursor-pointer">
                 <input
