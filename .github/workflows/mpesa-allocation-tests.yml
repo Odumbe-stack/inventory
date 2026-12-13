@@ -22,5 +22,7 @@ jobs:
         run: bun install
       - name: Run Paybill allocation tests
         run: bun run test
+      - name: TypeScript check
+        run: bun run lint
       - name: Build frontend
         run: bun run build
