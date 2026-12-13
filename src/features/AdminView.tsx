@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Search, Building2, Download, ShieldCheck, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { ALL_PERMISSIONS } from '../server/rbac.ts';
 import { useToast } from '../components/ui/Toast';
 import { formatDateTime } from '../utils/formatters';
 import type { AuditLog } from '../types/hims';
