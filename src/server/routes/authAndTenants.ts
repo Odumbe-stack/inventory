@@ -395,7 +395,7 @@ authAndTenantsRouter.patch(
         },
       });
 
-      res.json({ data: { ...updated, branchIds: nextBranchIds } });
+      res.json({ data: updated });
     } catch (err) {
       console.error('Error updating business settings:', err);
       res.status(500).json({ error: 'Failed to update business settings.' });
@@ -890,7 +890,7 @@ authAndTenantsRouter.patch(
         },
       });
 
-      res.json({ data: updated });
+      res.json({ data: { ...updated, branchIds: nextBranchIds } });
     } catch (err) {
       console.error('Error updating staff user:', err);
       res.status(500).json({ error: 'Failed to update staff account.' });
