@@ -415,9 +415,6 @@ quotationsRouter.patch(
       if (!canAccessBranch(req, existing.branchId)) {
         return res.status(404).json({ error: 'Quotation not found.' });
       }
-      if (!canAccessBranch(req, existing.branchId)) {
-        return res.status(404).json({ error: 'Quotation not found.' });
-      }
       if (existing.status === 'converted') {
         return res.status(409).json({
           error: 'This quotation has already been finalized to a sale and cannot be modified.',
@@ -602,7 +599,9 @@ quotationsRouter.delete(
         .from(quotations)
         .where(and(eq(quotations.id, req.params.id), eq(quotations.tenantId, tenant.id)));
 
-      if (!existing) return res.status(404).json({ error: 'Quotation not found.' });
+      if (!existing || !canAccessBranch(req, existing.branchId)) {
+        return res.status(404).json({ error: 'Quotation not found.' });
+      }
       if (existing.status === 'converted') {
         return res.status(409).json({
           error: 'Cannot delete a quotation that was already finalized to a sale.',
