@@ -329,6 +329,10 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
   const effectivePaidNonCredit = Math.min(grandTotalCents - creditUsedCents, nonCreditPaidCents);
   const balanceDueCents = creditUsedCents;
 
+  // Serialize receipt allocation per tenant for the lifetime of this transaction.
+  // The unique index remains the final database-level safeguard.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenant.id}))`);
+
   // Generate unique sequential receipt number per tenant (e.g. BH0001 for Bentos Hardware)
   const receiptPrefix = getTenantInitials(tenant);
   const existingReceipts = await tx
