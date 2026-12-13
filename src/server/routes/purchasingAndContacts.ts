@@ -261,6 +261,7 @@ purchasingAndContactsRouter.post(
       if (!sup) return res.status(404).json({ error: 'Supplier not found.' });
 
       const created = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         let totalAmountCents = 0;
         const prepared = [];
 
@@ -388,7 +389,8 @@ purchasingAndContactsRouter.post(
         const [po] = await tx
           .select()
           .from(purchaseOrders)
-          .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)));
+          .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)))
+          .for('update');
         if (!po || !canAccessBranch(req, po.branchId)) throw new Error('PO_NOT_FOUND');
         if (po.status === 'received' || po.status === 'cancelled') {
           throw new Error('PO_CLOSED');
@@ -637,6 +639,7 @@ purchasingAndContactsRouter.post(
         : 'cash';
 
       const result = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         let resolvedSupplier;
         if (cleanSupplierId) {
           const [sup] = await tx
