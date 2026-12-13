@@ -213,6 +213,9 @@ posAndSalesRouter.post(
         if (!shift || shift.status !== 'open') {
           throw new Error('SHIFT_NOT_OPEN');
         }
+        if (!canAccessBranch(req, shift.branchId)) {
+          throw new Error('BRANCH_ACCESS_DENIED');
+        }
         if (shift.cashierUserId !== req.dbUser!.id) {
           throw new Error('SHIFT_NOT_OWNER');
         }
@@ -259,6 +262,9 @@ posAndSalesRouter.post(
       const msg = (err as Error)?.message || '';
       if (msg === 'SHIFT_NOT_OPEN') {
         return res.status(409).json({ error: 'Register not found or already closed.' });
+      }
+      if (msg === 'BRANCH_ACCESS_DENIED') {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
       if (msg === 'SHIFT_NOT_OWNER') {
         return res.status(403).json({
@@ -326,7 +332,9 @@ posAndSalesRouter.post(
         .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
         .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
 
-      if (!row) return res.status(404).json({ error: 'Register not found.' });
+      if (!row || !canAccessBranch(req, row.shift.branchId)) {
+        return res.status(404).json({ error: 'Register not found.' });
+      }
       const shift = row.shift;
       if (shift.status === 'closed') return res.status(409).json({ error: 'Register is already closed.' });
       if (shift.cashierUserId !== req.dbUser!.id) {
