@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -26,7 +26,7 @@ import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTe
 export const purchasingAndContactsRouter = Router();
 
 // --- SUPPLIERS ---
-purchasingAndContactsRouter.get('/suppliers', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+purchasingAndContactsRouter.get('/suppliers', requireAuth, requireTenantContext, requirePermission('purchasing:receive'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const rows = await db
@@ -35,8 +35,19 @@ purchasingAndContactsRouter.get('/suppliers', requireAuth, requireTenantContext,
       .where(eq(suppliers.tenantId, tenantId))
       .orderBy(suppliers.name);
 
-    const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId));
-    const spays = await db.select().from(supplierPayments).where(eq(supplierPayments.tenantId, tenantId));
+    const pos = await db.select().from(purchaseOrders).where(and(
+      eq(purchaseOrders.tenantId, tenantId),
+      ...(req.branchAccessAll ? [] : [inArray(purchaseOrders.branchId, req.branchIds || [])])
+    ));
+    const visiblePoIds = pos.map((po) => po.id);
+    const spays = req.branchAccessAll
+      ? await db.select().from(supplierPayments).where(eq(supplierPayments.tenantId, tenantId))
+      : visiblePoIds.length
+        ? await db.select().from(supplierPayments).where(and(
+            eq(supplierPayments.tenantId, tenantId),
+            inArray(supplierPayments.purchaseOrderId, visiblePoIds)
+          ))
+        : [];
 
     const enriched = rows.map((sup) => {
       const supPOs = pos.filter((p) => p.supplierId === sup.id);
@@ -957,13 +968,32 @@ purchasingAndContactsRouter.post(
         .where(and(eq(suppliers.id, supplierId), eq(suppliers.tenantId, tenantId)));
       if (!sup) return res.status(404).json({ error: 'Supplier not found.' });
 
+      if (!purchaseOrderId && !req.branchAccessAll) {
+        return res.status(403).json({ error: 'Select a purchase order from one of your assigned branches.' });
+      }
+
       const payment = await db.transaction(async (tx) => {
+        let linkedPoId: string | null = null;
+        let linkedPoPaidAmount = '0.00';
+        let linkedPoBranchId: string | null = null;
+        if (purchaseOrderId) {
+          const [po] = await tx
+            .select()
+            .from(purchaseOrders)
+            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)));
+          if (!po) throw new Error('PO_NOT_FOUND');
+          if (!canAccessBranch(req, po.branchId)) throw new Error('BRANCH_ACCESS_DENIED');
+          linkedPoId = po.id;
+          linkedPoPaidAmount = po.paidAmount;
+          linkedPoBranchId = po.branchId;
+        }
+
         const [sp] = await tx
           .insert(supplierPayments)
           .values({
             tenantId,
             supplierId,
-            purchaseOrderId: purchaseOrderId || null,
+            purchaseOrderId: linkedPoId,
             amount: fromCents(amtCents),
             method,
             reference: reference?.trim() || null,
@@ -972,21 +1002,16 @@ purchasingAndContactsRouter.post(
           })
           .returning();
 
-        if (purchaseOrderId) {
-          const [po] = await tx
-            .select()
-            .from(purchaseOrders)
-            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)));
-          if (po) {
-            await tx
-              .update(purchaseOrders)
-              .set({ paidAmount: fromCents(toCents(po.paidAmount) + amtCents) })
-              .where(eq(purchaseOrders.id, po.id));
-          }
+        if (linkedPoId) {
+          await tx
+            .update(purchaseOrders)
+            .set({ paidAmount: fromCents(toCents(linkedPoPaidAmount) + amtCents) })
+            .where(eq(purchaseOrders.id, linkedPoId));
         }
 
         await tx.insert(auditLogs).values({
           tenantId,
+          branchId: linkedPoBranchId,
           actorUserId: req.dbUser!.id,
           actorEmail: req.dbUser!.email,
           action: 'SUPPLIER_PAYMENT_RECORDED',
@@ -1000,6 +1025,9 @@ purchasingAndContactsRouter.post(
 
       res.status(201).json({ data: payment });
     } catch (err) {
+      const message = (err as Error)?.message;
+      if (message === 'PO_NOT_FOUND') return res.status(404).json({ error: 'Purchase order not found.' });
+      if (message === 'BRANCH_ACCESS_DENIED') return res.status(403).json({ error: 'You are not assigned to this branch.' });
       console.error('Error recording supplier payment:', err);
       res.status(500).json({ error: 'Failed to record supplier payment.' });
     }
@@ -1085,7 +1113,7 @@ purchasingAndContactsRouter.post(
   '/customers/:id/payments',
   requireAuth,
   requireTenantContext,
-  requirePermission('customers:manage'),
+  requirePermission('customers:credit'),
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenant!.id;
@@ -1216,13 +1244,31 @@ purchasingAndContactsRouter.post(
 );
 
 // --- PAYMENTS LEDGER ---
-purchasingAndContactsRouter.get('/payments', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+purchasingAndContactsRouter.get('/payments', requireAuth, requireTenantContext, requirePermission('reports:financial'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const rows = await db
       .select()
       .from(payments)
-      .where(eq(payments.tenantId, tenantId))
+      .where(
+        and(
+          eq(payments.tenantId, tenantId),
+          ...(req.branchAccessAll
+            ? []
+            : [
+                or(
+                  inArray(
+                    payments.saleId,
+                    db.select({ id: sales.id }).from(sales).where(and(
+                      eq(sales.tenantId, tenantId),
+                      inArray(sales.branchId, req.branchIds || [])
+                    ))
+                  ),
+                  and(isNull(payments.saleId), eq(payments.paymentType, 'credit_repayment'))
+                )!,
+              ])
+        )
+      )
       .orderBy(desc(payments.createdAt))
       .limit(200);
     res.json({ data: rows });
