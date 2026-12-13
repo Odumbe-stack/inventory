@@ -975,17 +975,16 @@ purchasingAndContactsRouter.post(
 
       const payment = await db.transaction(async (tx) => {
         let linkedPoId: string | null = null;
-        let linkedPoPaidAmount = '0.00';
         let linkedPoBranchId: string | null = null;
         if (purchaseOrderId) {
           const [po] = await tx
             .select()
             .from(purchaseOrders)
-            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)));
+            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)))
+            .for('update');
           if (!po) throw new Error('PO_NOT_FOUND');
           if (!canAccessBranch(req, po.branchId)) throw new Error('BRANCH_ACCESS_DENIED');
           linkedPoId = po.id;
-          linkedPoPaidAmount = po.paidAmount;
           linkedPoBranchId = po.branchId;
         }
 
@@ -1006,8 +1005,11 @@ purchasingAndContactsRouter.post(
         if (linkedPoId) {
           await tx
             .update(purchaseOrders)
-            .set({ paidAmount: fromCents(toCents(linkedPoPaidAmount) + amtCents) })
-            .where(eq(purchaseOrders.id, linkedPoId));
+            .set({
+              paidAmount: sql`${purchaseOrders.paidAmount} + ${fromCents(amtCents)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(purchaseOrders.id, linkedPoId), eq(purchaseOrders.tenantId, tenantId)));
         }
 
         await tx.insert(auditLogs).values({
