@@ -81,6 +81,7 @@ export const tenantUsers = pgTable(
     role: text('role').notNull().default('cashier'), // owner | manager | cashier | storekeeper | procurement | accountant
     defaultBranchId: uuid('default_branch_id').references(() => branches.id, { onDelete: 'set null' }),
     permissions: jsonb('permissions').$type<string[]>().notNull().default([]),
+    permissionsInitialized: boolean('permissions_initialized').notNull().default(false),
     branchAssignmentsInitialized: boolean('branch_assignments_initialized').notNull().default(false),
     status: text('status').notNull().default('active'), // active | inactive
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
