@@ -889,7 +889,29 @@ posAndSalesRouter.post(
 
       res.status(201).json({ data: completedSale });
     } catch (err: unknown) {
-      const msg = (err as Error)?.message || '';
+      const dbError = err as { code?: string; constraint?: string; message?: string };
+      const msg = dbError?.message || '';
+
+      // A simultaneous request may pass the initial lookup; the unique index
+      // arbitrates the race. Return the already-created sale instead of a 500.
+      if (
+        idempotencyKey &&
+        dbError?.code === '23505' &&
+        dbError?.constraint === 'sales_tenant_idempotency_idx'
+      ) {
+        const [existingSale] = await db
+          .select()
+          .from(sales)
+          .where(and(eq(sales.tenantId, req.tenant!.id), eq(sales.idempotencyKey, idempotencyKey)));
+        if (existingSale) {
+          const items = await db.select().from(saleItems).where(eq(saleItems.saleId, existingSale.id));
+          const payList = await db.select().from(payments).where(eq(payments.saleId, existingSale.id));
+          return res.status(200).json({
+            data: { ...existingSale, items, payments: payList, deduplicated: true },
+          });
+        }
+      }
+
       if (msg === 'NO_OPEN_SHIFT') {
         return res.status(409).json({ error: 'Please open your cash register before completing sales.' });
       }
