@@ -1001,7 +1001,8 @@ posAndSalesRouter.patch(
         const [sale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenant.id)));
+          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenant.id)))
+          .for('update');
 
         if (!sale || !canAccessBranch(req, sale.branchId)) throw new Error('SALE_NOT_FOUND');
         if (sale.status !== 'completed') {
@@ -1638,7 +1639,8 @@ posAndSalesRouter.post(
         const [sale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)));
+          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+          .for('update');
         if (!sale) throw new Error('SALE_NOT_FOUND');
 
         const sItems = await tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id));
