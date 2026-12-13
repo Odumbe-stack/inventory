@@ -428,6 +428,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                           {['owner', 'manager'].includes(s.role) ? (
                             <span className="text-[11px] font-semibold text-teal-800">All branches</span>
                           ) : (
+                            <>
                             <select
                               multiple
                               aria-label={`Assigned branches for ${s.displayName}`}
@@ -458,6 +459,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             >
                               Save branches
                             </button>
+                            </>
                           )}
                         </td>
                         <td className="px-4 py-3">
