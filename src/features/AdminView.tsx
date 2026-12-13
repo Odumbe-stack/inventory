@@ -340,7 +340,17 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                                 ? 'The active Owner role cannot be removed from your account or the sole owner.'
                                 : undefined
                             }
-                            onChange={(e) => handleUpdateStaff(s.id, { role: e.target.value })}
+                            onChange={(e) => {
+                              const nextRole = e.target.value;
+                              const nextBranchIds = ['owner', 'manager'].includes(nextRole)
+                                ? []
+                                : (s.branchIds?.length ? s.branchIds : branches[0]?.id ? [branches[0].id] : []);
+                              handleUpdateStaff(s.id, {
+                                role: nextRole,
+                                branchIds: nextBranchIds,
+                                defaultBranchId: nextBranchIds[0] || s.defaultBranchId || null,
+                              });
+                            }}
                             className="border border-slate-300 rounded px-2 py-1 text-xs capitalize disabled:bg-slate-100 disabled:text-slate-600"
                           >
                             {isOwner && <option value="owner">Owner</option>}
