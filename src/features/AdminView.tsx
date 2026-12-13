@@ -40,6 +40,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState('cashier');
   const [staffBranchIds, setStaffBranchIds] = useState<string[]>([]);
+  const [permissionDrafts, setPermissionDrafts] = useState<Record<string, string[]>>({});
   const [staffAllowSaleEdit, setStaffAllowSaleEdit] = useState(false);
   const [staffAllowRegister, setStaffAllowRegister] = useState(false);
 
@@ -147,7 +148,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
 
   const handleUpdateStaff = async (
     id: string,
-    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean; branchIds?: string[]; defaultBranchId?: string | null }
+    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean; branchIds?: string[]; defaultBranchId?: string | null; permissions?: string[] }
   ) => {
     try {
       await apiFetch(`/users/${id}`, {
@@ -360,6 +361,56 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             <option value="procurement">Procurement</option>
                             <option value="accountant">Accountant</option>
                           </select>
+                          <details className="mt-2">
+                            <summary className="cursor-pointer text-[10px] font-semibold text-blue-700 hover:text-blue-900">
+                              Manage permissions
+                            </summary>
+                            {isStaffOwner ? (
+                              <p className="mt-1 text-[10px] text-slate-500">Owner accounts always retain all permissions.</p>
+                            ) : (
+                              <div className="mt-2 space-y-2">
+                                <select
+                                  multiple
+                                  aria-label={`Permissions for ${s.displayName}`}
+                                  value={permissionDrafts[s.id] ?? s.permissions ?? []}
+                                  onChange={(e) => setPermissionDrafts((current) => ({
+                                    ...current,
+                                    [s.id]: Array.from(e.target.selectedOptions, (option) => option.value),
+                                  }))}
+                                  className="w-52 min-h-36 border border-slate-300 rounded px-2 py-1 text-[10px]"
+                                >
+                                  {ALL_PERMISSIONS.map((permission) => (
+                                    <option key={permission} value={permission}>
+                                      {permission.replace(/[:_]/g, ' ')}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateStaff(s.id, {
+                                      permissions: permissionDrafts[s.id] ?? s.permissions ?? [],
+                                    })}
+                                    className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                                  >
+                                    Save permissions
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPermissionDrafts((current) => {
+                                      const next = { ...current };
+                                      delete next[s.id];
+                                      return next;
+                                    })}
+                                    className="text-[10px] text-slate-500 hover:text-slate-800"
+                                  >
+                                    Reset
+                                  </button>
+                                </div>
+                                <p className="text-[9px] text-slate-500">Hold Ctrl (Windows) or Command (Mac) to select multiple permissions. An empty selection removes all non-owner permissions.</p>
+                              </div>
+                            )}
+                          </details>
                         </td>
                         <td className="px-4 py-3 min-w-48">
                           {['owner', 'manager'].includes(s.role) ? (
