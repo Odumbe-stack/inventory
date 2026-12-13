@@ -41,6 +41,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   const [staffRole, setStaffRole] = useState('cashier');
   const [staffBranchIds, setStaffBranchIds] = useState<string[]>([]);
   const [permissionDrafts, setPermissionDrafts] = useState<Record<string, string[]>>({});
+  const [branchDrafts, setBranchDrafts] = useState<Record<string, string[]>>({});
   const [staffAllowSaleEdit, setStaffAllowSaleEdit] = useState(false);
   const [staffAllowRegister, setStaffAllowRegister] = useState(false);
 
@@ -343,6 +344,16 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             }
                             onChange={(e) => {
                               const nextRole = e.target.value;
+                              setBranchDrafts((current) => {
+                                const next = { ...current };
+                                delete next[s.id];
+                                return next;
+                              });
+                              setPermissionDrafts((current) => {
+                                const next = { ...current };
+                                delete next[s.id];
+                                return next;
+                              });
                               const nextBranchIds = ['owner', 'manager'].includes(nextRole)
                                 ? []
                                 : (s.branchIds?.length ? s.branchIds : branches[0]?.id ? [branches[0].id] : []);
@@ -419,9 +430,22 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             <select
                               multiple
                               aria-label={`Assigned branches for ${s.displayName}`}
-                              value={s.branchIds || []}
-                              onChange={(e) => {
-                                const nextIds = Array.from(e.target.selectedOptions, (option) => option.value);
+                              value={branchDrafts[s.id] ?? s.branchIds ?? []}
+                              onChange={(e) => setBranchDrafts((current) => ({
+                                ...current,
+                                [s.id]: Array.from(e.target.selectedOptions, (option) => option.value),
+                              }))}
+                              className="w-40 min-h-16 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                            >
+                              {branches.map((branch) => (
+                                <option key={branch.id} value={branch.id}>{branch.name}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={(branchDrafts[s.id] ?? s.branchIds ?? []).length === 0}
+                              onClick={() => {
+                                const nextIds = branchDrafts[s.id] ?? s.branchIds ?? [];
                                 handleUpdateStaff(s.id, {
                                   branchIds: nextIds,
                                   defaultBranchId: nextIds.includes(s.defaultBranchId || '')
@@ -429,12 +453,10 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                                     : nextIds[0] || null,
                                 });
                               }}
-                              className="w-40 min-h-16 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                              className="mt-1 rounded border border-slate-300 px-2 py-1 text-[10px] font-semibold text-slate-700 disabled:opacity-40"
                             >
-                              {branches.map((branch) => (
-                                <option key={branch.id} value={branch.id}>{branch.name}</option>
-                              ))}
-                            </select>
+                              Save branches
+                            </button>
                           )}
                         </td>
                         <td className="px-4 py-3">
