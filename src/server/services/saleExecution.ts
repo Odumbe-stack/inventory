@@ -166,7 +166,16 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
       throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
     }
 
-    let [bal] = await tx
+    // Ensure the balance row exists without racing another checkout creating it.
+    // The unique tenant/branch/product index makes this safe across concurrent transactions.
+    await tx
+      .insert(inventoryBalances)
+      .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.000' })
+      .onConflictDoNothing({
+        target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+      });
+
+    const [bal] = await tx
       .select()
       .from(inventoryBalances)
       .where(
@@ -176,13 +185,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
           eq(inventoryBalances.productId, prod.id)
         )
       );
-
-    if (!bal) {
-      [bal] = await tx
-        .insert(inventoryBalances)
-        .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.00' })
-        .returning();
-    }
+    if (!bal) throw new Error('INVENTORY_BALANCE_UNAVAILABLE');
 
     const currentBalMilli = toMilli(bal.quantity);
     if (!tenant.allowNegativeStock && currentBalMilli < baseQtyMilli) {
@@ -389,25 +392,29 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
       .returning();
     insertedItems.push(sItem);
 
-    const [curBal] = await tx
-      .select()
-      .from(inventoryBalances)
-      .where(
-        and(
-          eq(inventoryBalances.tenantId, tenant.id),
-          eq(inventoryBalances.branchId, branchId),
-          eq(inventoryBalances.productId, line.productId)
-        )
-      );
-    const newQtyMilli = toMilli(curBal.quantity) - line.baseQtyMilli;
-    if (!tenant.allowNegativeStock && newQtyMilli < 0) {
+    // PostgreSQL performs this decrement atomically while holding the balance row lock.
+    // The quantity predicate is re-evaluated after any concurrent checkout commits.
+    const balanceConditions = [
+      eq(inventoryBalances.tenantId, tenant.id),
+      eq(inventoryBalances.branchId, branchId),
+      eq(inventoryBalances.productId, line.productId),
+      ...(tenant.allowNegativeStock
+        ? []
+        : [sql`${inventoryBalances.quantity} >= ${fromMilli(line.baseQtyMilli)}`]),
+    ];
+    const [updatedBalance] = await tx
+      .update(inventoryBalances)
+      .set({
+        quantity: sql`${inventoryBalances.quantity} - ${fromMilli(line.baseQtyMilli)}`,
+        updatedAt: new Date(),
+      })
+      .where(and(...balanceConditions))
+      .returning({ quantity: inventoryBalances.quantity });
+
+    if (!updatedBalance) {
       throw new Error(`INSUFFICIENT_STOCK:${line.productName}`);
     }
-
-    await tx
-      .update(inventoryBalances)
-      .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-      .where(eq(inventoryBalances.id, curBal.id));
+    const newQtyMilli = toMilli(updatedBalance.quantity);
 
     await tx.insert(stockMovements).values({
       tenantId: tenant.id,
