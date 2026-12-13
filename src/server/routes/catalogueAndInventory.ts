@@ -2350,23 +2350,24 @@ catalogueAndInventoryRouter.post(
       }
 
       const result = await db.transaction(async (tx) => {
-        let [bal] = await tx
+        await tx
+          .insert(inventoryBalances)
+          .values({ tenantId, branchId, productId, quantity: '0.00' })
+          .onConflictDoNothing({
+            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+          });
+
+        const [bal] = await tx
           .select()
           .from(inventoryBalances)
-          .where(
-            and(
-              eq(inventoryBalances.tenantId, tenantId),
-              eq(inventoryBalances.branchId, branchId),
-              eq(inventoryBalances.productId, productId)
-            )
-          );
+          .where(and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.branchId, branchId),
+            eq(inventoryBalances.productId, productId),
+          ))
+          .for('update');
 
-        if (!bal) {
-          [bal] = await tx
-            .insert(inventoryBalances)
-            .values({ tenantId, branchId, productId, quantity: '0.00' })
-            .returning();
-        }
+        if (!bal) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
 
         const currentMilli = toMilli(bal.quantity);
         const inputMilli = toMilli(quantity);
@@ -2556,57 +2557,68 @@ catalogueAndInventoryRouter.post(
       }
 
       const created = await db.transaction(async (tx) => {
+        await tx
+          .insert(inventoryBalances)
+          .values({ tenantId, branchId: fromBranchId, productId, quantity: '0.00' })
+          .onConflictDoNothing({
+            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+          });
+
         const [srcBal] = await tx
           .select()
           .from(inventoryBalances)
-          .where(
-            and(
-              eq(inventoryBalances.tenantId, tenantId),
-              eq(inventoryBalances.branchId, fromBranchId),
-              eq(inventoryBalances.productId, productId)
-            )
-          );
+          .where(and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.branchId, fromBranchId),
+            eq(inventoryBalances.productId, productId),
+          ))
+          .for('update');
 
-        const srcQtyMilli = srcBal ? toMilli(srcBal.quantity) : 0;
+        if (!srcBal) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+        const srcQtyMilli = toMilli(srcBal.quantity);
         if (!req.tenant!.allowNegativeStock && srcQtyMilli < qtyMilli) {
           throw new Error('INSUFFICIENT_STOCK');
         }
 
-        const newSrcMilli = srcQtyMilli - qtyMilli;
-        await tx
+        const [updatedSrc] = await tx
           .update(inventoryBalances)
-          .set({ quantity: fromMilli(newSrcMilli), updatedAt: new Date() })
-          .where(eq(inventoryBalances.id, srcBal.id));
+          .set({
+            quantity: sql`${inventoryBalances.quantity} - ${fromMilli(qtyMilli)}`,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.branchId, fromBranchId),
+            eq(inventoryBalances.productId, productId),
+            ...(req.tenant!.allowNegativeStock ? [] : [sql`${inventoryBalances.quantity} >= ${fromMilli(qtyMilli)}`]),
+          ))
+          .returning({ quantity: inventoryBalances.quantity });
 
-        // Mark in-transit quantity on destination branch
-        const [dstBal] = await tx
-          .select()
-          .from(inventoryBalances)
-          .where(
-            and(
-              eq(inventoryBalances.tenantId, tenantId),
-              eq(inventoryBalances.branchId, toBranchId),
-              eq(inventoryBalances.productId, productId)
-            )
-          );
+        if (!updatedSrc) throw new Error('INSUFFICIENT_STOCK');
+        const newSrcMilli = toMilli(updatedSrc.quantity);
 
-        if (dstBal) {
-          await tx
-            .update(inventoryBalances)
-            .set({
-              inTransitQuantity: fromMilli(toMilli(dstBal.inTransitQuantity) + qtyMilli),
-              updatedAt: new Date(),
-            })
-            .where(eq(inventoryBalances.id, dstBal.id));
-        } else {
-          await tx.insert(inventoryBalances).values({
-            tenantId,
-            branchId: toBranchId,
-            productId,
-            quantity: '0.00',
-            inTransitQuantity: fromMilli(qtyMilli),
+        // Mark in-transit quantity on destination branch using an atomic increment.
+        await tx
+          .insert(inventoryBalances)
+          .values({ tenantId, branchId: toBranchId, productId, quantity: '0.00' })
+          .onConflictDoNothing({
+            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
           });
-        }
+
+        const [updatedDst] = await tx
+          .update(inventoryBalances)
+          .set({
+            inTransitQuantity: sql`${inventoryBalances.inTransitQuantity} + ${fromMilli(qtyMilli)}`,
+            updatedAt: new Date(),
+          })
+          .where(and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.branchId, toBranchId),
+            eq(inventoryBalances.productId, productId),
+          ))
+          .returning({ inTransitQuantity: inventoryBalances.inTransitQuantity });
+
+        if (!updatedDst) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
 
         const transferNo = `TRF-${Date.now().toString().slice(-6)}`;
         const [transfer] = await tx
@@ -2676,34 +2688,44 @@ catalogueAndInventoryRouter.post(
         const [transfer] = await tx
           .select()
           .from(stockTransfers)
-          .where(and(eq(stockTransfers.id, transferId), eq(stockTransfers.tenantId, tenantId)));
+          .where(and(eq(stockTransfers.id, transferId), eq(stockTransfers.tenantId, tenantId)))
+          .for('update');
 
         if (!transfer || !canAccessBranch(req, transfer.toBranchId)) throw new Error('NOT_FOUND');
         if (transfer.status !== 'in_transit') throw new Error('ALREADY_PROCESSED');
 
         const qtyMilli = toMilli(transfer.quantity);
-        const [dstBal] = await tx
-          .select()
-          .from(inventoryBalances)
-          .where(
-            and(
-              eq(inventoryBalances.tenantId, tenantId),
-              eq(inventoryBalances.branchId, transfer.toBranchId),
-              eq(inventoryBalances.productId, transfer.productId)
-            )
-          );
-
-        const newQtyMilli = (dstBal ? toMilli(dstBal.quantity) : 0) + qtyMilli;
-        const newInTransitMilli = Math.max(0, (dstBal ? toMilli(dstBal.inTransitQuantity) : 0) - qtyMilli);
-
         await tx
+          .insert(inventoryBalances)
+          .values({
+            tenantId,
+            branchId: transfer.toBranchId,
+            productId: transfer.productId,
+            quantity: '0.00',
+          })
+          .onConflictDoNothing({
+            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+          });
+
+        const [updatedDst] = await tx
           .update(inventoryBalances)
           .set({
-            quantity: fromMilli(newQtyMilli),
-            inTransitQuantity: fromMilli(newInTransitMilli),
+            quantity: sql`${inventoryBalances.quantity} + ${fromMilli(qtyMilli)}`,
+            inTransitQuantity: sql`GREATEST(0, ${inventoryBalances.inTransitQuantity} - ${fromMilli(qtyMilli)})`,
             updatedAt: new Date(),
           })
-          .where(eq(inventoryBalances.id, dstBal.id));
+          .where(and(
+            eq(inventoryBalances.tenantId, tenantId),
+            eq(inventoryBalances.branchId, transfer.toBranchId),
+            eq(inventoryBalances.productId, transfer.productId),
+          ))
+          .returning({
+            quantity: inventoryBalances.quantity,
+            inTransitQuantity: inventoryBalances.inTransitQuantity,
+          });
+
+        if (!updatedDst) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+        const newQtyMilli = toMilli(updatedDst.quantity);
 
         const [done] = await tx
           .update(stockTransfers)
