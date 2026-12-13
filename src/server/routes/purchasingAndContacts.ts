@@ -242,12 +242,6 @@ purchasingAndContactsRouter.post(
       if (!canAccessBranch(req, branchId)) {
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
-      if (!canAccessBranch(req, branchId)) {
-        return res.status(403).json({ error: 'You are not assigned to this branch.' });
-      }
-      if (!canAccessBranch(req, branchId)) {
-        return res.status(403).json({ error: 'You are not assigned to this branch.' });
-      }
 
       const [sup] = await db
         .select()
@@ -615,6 +609,9 @@ purchasingAndContactsRouter.post(
 
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       const cleanSupplierId =
         typeof supplierId === 'string' && supplierId.trim() && supplierId.trim() !== 'walk-in'
@@ -1179,6 +1176,9 @@ purchasingAndContactsRouter.post(
 
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       const [created] = await db
         .insert(expenses)
