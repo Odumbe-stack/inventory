@@ -404,14 +404,15 @@ posAndSalesRouter.post(
   }
 );
 
-async function reconcileCreditReturnsForTenant(tenantId: string): Promise<void> {
+async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: string[]): Promise<void> {
   const candidateSales = await db
     .select()
     .from(sales)
     .where(
       and(
         eq(sales.tenantId, tenantId),
-        inArray(sales.status, ['returned', 'partially_returned'])
+        inArray(sales.status, ['returned', 'partially_returned']),
+        ...(branchIds ? [inArray(sales.branchId, branchIds)] : [])
       )
     );
 
@@ -646,7 +647,7 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, requirePermis
     const tenantId = req.tenant!.id;
     const branchId = req.query.branchId as string | undefined;
 
-    await reconcileCreditReturnsForTenant(tenantId);
+    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
 
     if (branchId && !canAccessBranch(req, branchId)) {
       return res.status(403).json({ error: 'You are not assigned to this branch.' });
