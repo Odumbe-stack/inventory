@@ -664,9 +664,9 @@ quotationsRouter.post(
         if (quote.status === 'cancelled') throw new Error('QUOTATION_CANCELLED');
 
         const targetBranchId = overrideBranchId || quote.branchId;
-      if (!canAccessBranch(req, quote.branchId) || !canAccessBranch(req, targetBranchId)) {
-        return res.status(403).json({ error: 'You are not assigned to the selected branch.' });
-      }
+        if (!canAccessBranch(req, quote.branchId) || !canAccessBranch(req, targetBranchId)) {
+          throw new Error('BRANCH_ACCESS_DENIED');
+        }
         const branch = await verifyBranchBelongsToTenant(tenant.id, targetBranchId);
         if (!branch) throw new Error('BRANCH_NOT_FOUND');
 
@@ -756,6 +756,9 @@ quotationsRouter.post(
       }
       if (msg === 'QUOTATION_CANCELLED') {
         return res.status(409).json({ error: 'Cancelled quotations cannot be finalized. Re-activate or duplicate first.' });
+      }
+      if (msg === 'BRANCH_ACCESS_DENIED') {
+        return res.status(403).json({ error: 'You are not assigned to the selected branch.' });
       }
       if (msg === 'BRANCH_NOT_FOUND') {
         return res.status(404).json({ error: 'Branch not found.' });
