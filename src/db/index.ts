@@ -257,12 +257,12 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         -- explicit permissions for the updated API routes.
         UPDATE tenant_users
         SET permissions = (
-          SELECT COALESCE(jsonb_agg(DISTINCT permission), '[]'::jsonb)
-          FROM jsonb_array_elements_text(tenant_users.permissions) AS permission
-          UNION ALL
-          SELECT 'sales:view'::text
-          UNION ALL
-          SELECT 'returns:view'::text
+          SELECT jsonb_agg(permission)
+          FROM (
+            SELECT jsonb_array_elements_text(tenant_users.permissions) AS permission
+            UNION SELECT 'sales:view'
+            UNION SELECT 'returns:view'
+          ) AS effective_permissions
         )
         WHERE role IN ('owner','manager','cashier','storekeeper','procurement','accountant')
           AND jsonb_typeof(permissions) = 'array';
