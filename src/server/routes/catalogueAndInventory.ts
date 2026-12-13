@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { and, desc, eq, ilike, notInArray, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -27,7 +27,7 @@ import {
 import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, toCents, toMilli } from '../decimal.ts';
 import { parseProductFile } from '../importParser.ts';
 import { detectImageMimeType, fetchProductImageWithAi } from '../aiImageFetcher.ts';
-import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 
 export const catalogueAndInventoryRouter = Router();
 
@@ -1057,6 +1057,11 @@ catalogueAndInventoryRouter.post(
       if (!Array.isArray(entries) || entries.length === 0) {
         return res.status(400).json({ error: 'At least one branch stock entry is required.' });
       }
+      if (!req.branchAccessAll && entries.some((entry: { branchId?: string }) =>
+        typeof entry.branchId !== 'string' || !canAccessBranch(req, entry.branchId)
+      )) {
+        return res.status(403).json({ error: 'Opening stock can only be changed for your assigned branches.' });
+      }
 
       const [prod] = await db
         .select()
@@ -1665,6 +1670,9 @@ catalogueAndInventoryRouter.get(
       const tenantId = req.tenant!.id;
       const productId = req.params.id;
       const branchId = (req.query.branchId as string)?.trim() || '';
+      if (branchId && !canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       const [prod] = await db
         .select()
@@ -1701,6 +1709,7 @@ catalogueAndInventoryRouter.get(
         eq(inventoryBalances.productId, productId),
       ];
       if (branchId) balConditions.push(eq(inventoryBalances.branchId, branchId));
+      else if (!req.branchAccessAll) balConditions.push(inArray(inventoryBalances.branchId, req.branchIds || []));
       const balRows = await db.select().from(inventoryBalances).where(and(...balConditions));
 
       const formattedBalances = balRows.map((b) => {
@@ -1722,6 +1731,7 @@ catalogueAndInventoryRouter.get(
         eq(stockMovements.productId, productId),
       ];
       if (branchId) movConditions.push(eq(stockMovements.branchId, branchId));
+      else if (!req.branchAccessAll) movConditions.push(inArray(stockMovements.branchId, req.branchIds || []));
 
       const movRows = await db
         .select({
@@ -1748,6 +1758,7 @@ catalogueAndInventoryRouter.get(
         eq(saleItems.productId, productId),
       ];
       if (branchId) saleConditions.push(eq(sales.branchId, branchId));
+      else if (!req.branchAccessAll) saleConditions.push(inArray(sales.branchId, req.branchIds || []));
 
       const saleRows = await db
         .select({
@@ -2130,9 +2141,14 @@ catalogueAndInventoryRouter.get(
       const tenantId = req.tenant!.id;
       const branchId = req.query.branchId as string | undefined;
 
+      if (branchId && !canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
       const conditions = [eq(inventoryBalances.tenantId, tenantId)];
       if (branchId) {
         conditions.push(eq(inventoryBalances.branchId, branchId));
+      } else if (!req.branchAccessAll) {
+        conditions.push(inArray(inventoryBalances.branchId, req.branchIds || []));
       }
 
       const balRows = await db
@@ -2212,8 +2228,12 @@ catalogueAndInventoryRouter.get(
       const branchId = req.query.branchId as string | undefined;
       const productId = req.query.productId as string | undefined;
 
+      if (branchId && !canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
       const conditions = [eq(stockMovements.tenantId, tenantId)];
       if (branchId) conditions.push(eq(stockMovements.branchId, branchId));
+      else if (!req.branchAccessAll) conditions.push(inArray(stockMovements.branchId, req.branchIds || []));
       if (productId) conditions.push(eq(stockMovements.productId, productId));
 
       const rows = await db
@@ -2269,6 +2289,9 @@ catalogueAndInventoryRouter.post(
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) {
         return res.status(404).json({ error: 'Branch not found.' });
+      }
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
       const [prod] = await db
@@ -2410,7 +2433,15 @@ catalogueAndInventoryRouter.get(
       const rows = await db
         .select()
         .from(stockTransfers)
-        .where(eq(stockTransfers.tenantId, tenantId))
+        .where(and(
+          eq(stockTransfers.tenantId, tenantId),
+          ...(req.branchAccessAll
+            ? []
+            : [
+                inArray(stockTransfers.fromBranchId, req.branchIds || []),
+                inArray(stockTransfers.toBranchId, req.branchIds || []),
+              ])
+        ))
         .orderBy(desc(stockTransfers.dispatchedAt));
 
       const branchList = await db.select().from(branches).where(eq(branches.tenantId, tenantId));
@@ -2459,6 +2490,9 @@ catalogueAndInventoryRouter.post(
       const toBranch = await verifyBranchBelongsToTenant(tenantId, toBranchId);
       if (!fromBranch || !toBranch) {
         return res.status(404).json({ error: 'Branch not found.' });
+      }
+      if (!canAccessBranch(req, fromBranchId) || !canAccessBranch(req, toBranchId)) {
+        return res.status(403).json({ error: 'You must be assigned to both branches to dispatch a transfer.' });
       }
 
       const [prod] = await db
@@ -2597,7 +2631,7 @@ catalogueAndInventoryRouter.post(
           .from(stockTransfers)
           .where(and(eq(stockTransfers.id, transferId), eq(stockTransfers.tenantId, tenantId)));
 
-        if (!transfer) throw new Error('NOT_FOUND');
+        if (!transfer || !canAccessBranch(req, transfer.toBranchId)) throw new Error('NOT_FOUND');
         if (transfer.status !== 'in_transit') throw new Error('ALREADY_PROCESSED');
 
         const qtyMilli = toMilli(transfer.quantity);
