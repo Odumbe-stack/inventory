@@ -478,29 +478,28 @@ purchasingAndContactsRouter.post(
 
           // Only accepted quantities increase sellable stock
           if (baseQtyAddedMilli > 0) {
-            let [bal] = await tx
-              .select()
-              .from(inventoryBalances)
-              .where(
-                and(
-                  eq(inventoryBalances.tenantId, tenantId),
-                  eq(inventoryBalances.branchId, po.branchId),
-                  eq(inventoryBalances.productId, poItem.productId)
-                )
-              );
-
-            if (!bal) {
-              [bal] = await tx
-                .insert(inventoryBalances)
-                .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.00' })
-                .returning();
-            }
-
-            const newQtyMilli = toMilli(bal.quantity) + baseQtyAddedMilli;
             await tx
+              .insert(inventoryBalances)
+              .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.00' })
+              .onConflictDoNothing({
+                target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+              });
+
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                quantity: sql`${inventoryBalances.quantity} + ${fromMilli(baseQtyAddedMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, po.branchId),
+                eq(inventoryBalances.productId, poItem.productId),
+              ))
+              .returning({ quantity: inventoryBalances.quantity });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const newQtyMilli = toMilli(updatedBalance.quantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
@@ -840,29 +839,28 @@ purchasingAndContactsRouter.post(
             baseQtyAdded: fromMilli(line.baseQtyAddedMilli),
           });
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenantId),
-                eq(inventoryBalances.branchId, branchId),
-                eq(inventoryBalances.productId, line.productId)
-              )
-            );
-
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({ tenantId, branchId, productId: line.productId, quantity: '0.00' })
-              .returning();
-          }
-
-          const newQtyMilli = toMilli(bal.quantity) + line.baseQtyAddedMilli;
           await tx
+            .insert(inventoryBalances)
+            .values({ tenantId, branchId, productId: line.productId, quantity: '0.00' })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} + ${fromMilli(line.baseQtyAddedMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(inventoryBalances.tenantId, tenantId),
+              eq(inventoryBalances.branchId, branchId),
+              eq(inventoryBalances.productId, line.productId),
+            ))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+          const newQtyMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId,
