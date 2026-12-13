@@ -241,6 +241,10 @@ export async function verifyBranchBelongsToTenant(tenantId: string, branchId: st
   const [branch] = await db
     .select()
     .from(branches)
-    .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)));
+.where(and(
+      eq(branches.id, branchId),
+      eq(branches.tenantId, tenantId),
+      eq(branches.isActive, true)
+    ));
   return branch || null;
 }
