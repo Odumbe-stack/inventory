@@ -233,7 +233,9 @@ export async function ensureSchemaUpgrades(): Promise<void> {
 
         INSERT INTO tenant_user_branches (tenant_id, tenant_user_id, branch_id)
         SELECT tu.tenant_id, tu.id, COALESCE(
-          tu.default_branch_id,
+          (SELECT b.id FROM branches b
+           WHERE b.id = tu.default_branch_id
+             AND b.tenant_id = tu.tenant_id AND b.is_active = true),
           (SELECT b.id FROM branches b
            WHERE b.tenant_id = tu.tenant_id AND b.is_active = true
            ORDER BY b.created_at, b.id LIMIT 1)
@@ -242,7 +244,9 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         WHERE tu.branch_assignments_initialized = false
           AND tu.role NOT IN ('owner', 'manager')
           AND COALESCE(
-            tu.default_branch_id,
+            (SELECT b.id FROM branches b
+             WHERE b.id = tu.default_branch_id
+               AND b.tenant_id = tu.tenant_id AND b.is_active = true),
             (SELECT b.id FROM branches b
              WHERE b.tenant_id = tu.tenant_id AND b.is_active = true
              ORDER BY b.created_at, b.id LIMIT 1)
