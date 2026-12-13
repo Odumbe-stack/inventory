@@ -252,6 +252,21 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         UPDATE tenant_users
         SET branch_assignments_initialized = true
         WHERE branch_assignments_initialized = false;
+
+        -- Preserve existing staff visibility while making sales/returns reads
+        -- explicit permissions for the updated API routes.
+        UPDATE tenant_users
+        SET permissions = (
+          SELECT COALESCE(jsonb_agg(DISTINCT permission), '[]'::jsonb)
+          FROM jsonb_array_elements_text(tenant_users.permissions) AS permission
+          UNION ALL
+          SELECT 'sales:view'::text
+          UNION ALL
+          SELECT 'returns:view'::text
+        )
+        WHERE role IN ('owner','manager','cashier','storekeeper','procurement','accountant')
+          AND jsonb_typeof(permissions) = 'array';
+
       `);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
