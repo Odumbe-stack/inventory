@@ -45,3 +45,42 @@ test('concurrent stock deductions cannot oversell a balance', { skip: !connectio
     await pool.end();
   }
 });
+
+
+test('concurrent stock receipts preserve every increment', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 4 });
+  const table = `stock_increment_test_${randomUUID().replaceAll('-', '')}`;
+
+  try {
+    await pool.query(`CREATE TABLE "${table}" (id integer PRIMARY KEY, quantity numeric(18,3) NOT NULL)`);
+    await pool.query(`INSERT INTO "${table}" (id, quantity) VALUES (1, 0.000)`);
+
+    const receive = async () => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await client.query(
+          `UPDATE "${table}"
+             SET quantity = quantity + $1
+           WHERE id = $2
+           RETURNING quantity`,
+          ['2.500', 1],
+        );
+        await client.query('COMMIT');
+        return result.rows[0].quantity;
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    };
+
+    await Promise.all([receive(), receive(), receive(), receive()]);
+    const balance = await pool.query(`SELECT quantity FROM "${table}" WHERE id = 1`);
+    assert.equal(balance.rows[0].quantity, '10.000');
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+    await pool.end();
+  }
+});
