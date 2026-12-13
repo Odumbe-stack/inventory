@@ -460,7 +460,7 @@ authAndTenantsRouter.post(
         summary: { name: created.name, code: created.code },
       });
 
-      res.status(201).json({ data: { ...created, branchIds: assignedBranchIds } });
+      res.status(201).json({ data: created });
     } catch (err: unknown) {
       const pgErr = err as { code?: string };
       if (pgErr?.code === '23505') {
@@ -657,7 +657,7 @@ authAndTenantsRouter.post(
         },
       });
 
-      res.status(201).json({ data: created });
+      res.status(201).json({ data: { ...created, branchIds: assignedBranchIds } });
     } catch (err: unknown) {
       const pgErr = err as { code?: string };
       if (pgErr?.code === '23505') {
