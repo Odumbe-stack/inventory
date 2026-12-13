@@ -276,7 +276,7 @@ export async function ensureSchemaUpgrades(): Promise<void> {
                   WHEN 'cashier' THEN '["pos:sell","pos:reprint","shifts:manage","inventory:view","customers:manage"]'::jsonb
                   WHEN 'storekeeper' THEN '["inventory:view","inventory:adjust","inventory:transfer","products:manage","purchasing:receive","reports:view"]'::jsonb
                   WHEN 'procurement' THEN '["inventory:view","products:manage","purchasing:manage","purchasing:receive","reports:view"]'::jsonb
-                  WHEN 'accountant' THEN '["inventory:view","customers:manage","expenses:manage","reports:view","reports:financial","admin:audit"]'::jsonb
+                  WHEN 'accountant' THEN '["inventory:view","customers:manage","customers:credit","expenses:manage","reports:view","reports:financial","admin:audit"]'::jsonb
                   ELSE '[]'::jsonb
                 END
               END
