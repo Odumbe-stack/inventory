@@ -468,6 +468,13 @@ reportsAndAuditRouter.post(
   requireTenantContext,
   async (req: AuthRequest, res) => {
     try {
+      // Raw SQL runs against the shared database connection, not a tenant-scoped
+      // transaction. Keep this maintenance console unavailable in production
+      // unless a separately reviewed, tenant-safe admin interface replaces it.
+      if (process.env.NODE_ENV === 'production' || process.env.ENABLE_ADMIN_SQL_CONSOLE !== 'true') {
+        return res.status(403).json({ error: 'The SQL console is disabled in this environment.' });
+      }
+
       if (req.membership?.role !== 'owner' && !req.dbUser?.isPlatformAdmin) {
         return res.status(403).json({ error: 'Only business owners can execute raw SQL queries.' });
       }
