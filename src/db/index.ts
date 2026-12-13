@@ -199,6 +199,100 @@ export async function ensureSchemaUpgrades(): Promise<void> {
       await pool.query(
         'ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "allow_decimal_quantity" boolean DEFAULT true NOT NULL;'
       );
+      // Multi-branch staff access. Existing staff inherit their default branch
+      // (or the tenant's first active branch) exactly once; owners/managers
+      // remain tenant-wide and do not need explicit assignments.
+      await pool.query(`
+        ALTER TABLE tenant_users
+          ADD COLUMN IF NOT EXISTS branch_assignments_initialized boolean NOT NULL DEFAULT false;
+        ALTER TABLE tenant_users
+          ADD COLUMN IF NOT EXISTS permissions_initialized boolean NOT NULL DEFAULT false;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS branches_id_tenant_uidx
+          ON branches(id, tenant_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS tenant_users_id_tenant_uidx
+          ON tenant_users(id, tenant_id);
+
+        CREATE TABLE IF NOT EXISTS tenant_user_branches (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+          tenant_user_id uuid NOT NULL,
+          branch_id uuid NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          CONSTRAINT tenant_user_branches_membership_tenant_fk
+            FOREIGN KEY (tenant_user_id, tenant_id)
+            REFERENCES tenant_users(id, tenant_id) ON DELETE CASCADE,
+          CONSTRAINT tenant_user_branches_branch_tenant_fk
+            FOREIGN KEY (branch_id, tenant_id)
+            REFERENCES branches(id, tenant_id) ON DELETE CASCADE,
+          CONSTRAINT tenant_user_branches_membership_branch_unique
+            UNIQUE (tenant_user_id, branch_id)
+        );
+        CREATE INDEX IF NOT EXISTS tenant_user_branches_tenant_membership_idx
+          ON tenant_user_branches(tenant_id, tenant_user_id);
+        CREATE INDEX IF NOT EXISTS tenant_user_branches_tenant_branch_idx
+          ON tenant_user_branches(tenant_id, branch_id);
+
+        INSERT INTO tenant_user_branches (tenant_id, tenant_user_id, branch_id)
+        SELECT tu.tenant_id, tu.id, COALESCE(
+          (SELECT b.id FROM branches b
+           WHERE b.id = tu.default_branch_id
+             AND b.tenant_id = tu.tenant_id AND b.is_active = true),
+          (SELECT b.id FROM branches b
+           WHERE b.tenant_id = tu.tenant_id AND b.is_active = true
+           ORDER BY b.created_at, b.id LIMIT 1)
+        )
+        FROM tenant_users tu
+        WHERE tu.branch_assignments_initialized = false
+          AND tu.role NOT IN ('owner', 'manager')
+          AND COALESCE(
+            (SELECT b.id FROM branches b
+             WHERE b.id = tu.default_branch_id
+               AND b.tenant_id = tu.tenant_id AND b.is_active = true),
+            (SELECT b.id FROM branches b
+             WHERE b.tenant_id = tu.tenant_id AND b.is_active = true
+             ORDER BY b.created_at, b.id LIMIT 1)
+          ) IS NOT NULL
+        ON CONFLICT (tenant_user_id, branch_id) DO NOTHING;
+
+        UPDATE tenant_users
+        SET branch_assignments_initialized = true
+        WHERE branch_assignments_initialized = false;
+
+        -- One-time permission migration: preserve explicit non-empty lists;
+        -- initialize legacy empty lists from their role defaults, then mark
+        -- the result as an explicit allow-list so later revocations persist.
+        UPDATE tenant_users tu
+        SET permissions = (
+          SELECT jsonb_agg(permission)
+          FROM (
+            SELECT jsonb_array_elements_text(
+              CASE
+                WHEN jsonb_typeof(tu.permissions) = 'array'
+                  AND jsonb_array_length(tu.permissions) > 0
+                  THEN tu.permissions
+                ELSE CASE tu.role
+                  WHEN 'manager' THEN '["pos:sell","pos:discount","pos:reprint","returns:process","shifts:manage","inventory:view","inventory:adjust","inventory:transfer","products:manage","purchasing:manage","purchasing:receive","customers:manage","customers:credit","expenses:manage","reports:view","reports:financial","admin:users","admin:audit"]'::jsonb
+                  WHEN 'cashier' THEN '["pos:sell","pos:reprint","shifts:manage","inventory:view","customers:manage"]'::jsonb
+                  WHEN 'storekeeper' THEN '["inventory:view","inventory:adjust","inventory:transfer","products:manage","purchasing:receive","reports:view"]'::jsonb
+                  WHEN 'procurement' THEN '["inventory:view","products:manage","purchasing:manage","purchasing:receive","reports:view"]'::jsonb
+                  WHEN 'accountant' THEN '["inventory:view","customers:manage","customers:credit","expenses:manage","reports:view","reports:financial","admin:audit"]'::jsonb
+                  ELSE '[]'::jsonb
+                END
+              END
+            ) AS permission
+            UNION SELECT 'sales:view'
+            UNION SELECT 'returns:view'
+          ) AS effective_permissions
+        )
+        WHERE tu.permissions_initialized = false
+          AND jsonb_typeof(tu.permissions) = 'array';
+
+        UPDATE tenant_users
+        SET permissions_initialized = true
+        WHERE permissions_initialized = false;
+
+      `);
       await pool.query(`
         CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

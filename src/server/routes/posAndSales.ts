@@ -19,7 +19,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
-import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import {
   enrichShiftsWithCarryover,
@@ -50,10 +50,20 @@ posAndSalesRouter.get('/shifts', requireAuth, requireTenantContext, async (req: 
         .from(cashierShifts)
         .innerJoin(branches, eq(cashierShifts.branchId, branches.id))
         .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-        .where(eq(cashierShifts.tenantId, tenantId))
+        .where(
+          and(
+            eq(cashierShifts.tenantId, tenantId),
+            ...(req.branchAccessAll ? [] : [inArray(cashierShifts.branchId, req.branchIds || [])])
+          )
+        )
         .orderBy(desc(cashierShifts.openedAt))
         .limit(100),
-      db.select({ id: branches.id }).from(branches).where(eq(branches.tenantId, tenantId)),
+      db.select({ id: branches.id }).from(branches).where(
+        and(
+          eq(branches.tenantId, tenantId),
+          ...(req.branchAccessAll ? [] : [inArray(branches.id, req.branchIds || [])])
+        )
+      ),
     ]);
 
     const flatRows = rows.map((r) => ({
@@ -97,6 +107,9 @@ posAndSalesRouter.post(
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) {
         return res.status(404).json({ error: 'Branch not found.' });
+      }
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
       const existingOpenRows = await db
@@ -200,6 +213,9 @@ posAndSalesRouter.post(
         if (!shift || shift.status !== 'open') {
           throw new Error('SHIFT_NOT_OPEN');
         }
+        if (!canAccessBranch(req, shift.branchId)) {
+          throw new Error('BRANCH_ACCESS_DENIED');
+        }
         if (shift.cashierUserId !== req.dbUser!.id) {
           throw new Error('SHIFT_NOT_OWNER');
         }
@@ -246,6 +262,9 @@ posAndSalesRouter.post(
       const msg = (err as Error)?.message || '';
       if (msg === 'SHIFT_NOT_OPEN') {
         return res.status(409).json({ error: 'Register not found or already closed.' });
+      }
+      if (msg === 'BRANCH_ACCESS_DENIED') {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
       if (msg === 'SHIFT_NOT_OWNER') {
         return res.status(403).json({
@@ -313,7 +332,9 @@ posAndSalesRouter.post(
         .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
         .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
 
-      if (!row) return res.status(404).json({ error: 'Register not found.' });
+      if (!row || !canAccessBranch(req, row.shift.branchId)) {
+        return res.status(404).json({ error: 'Register not found.' });
+      }
       const shift = row.shift;
       if (shift.status === 'closed') return res.status(409).json({ error: 'Register is already closed.' });
       if (shift.cashierUserId !== req.dbUser!.id) {
@@ -383,14 +404,15 @@ posAndSalesRouter.post(
   }
 );
 
-async function reconcileCreditReturnsForTenant(tenantId: string): Promise<void> {
+async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: string[]): Promise<void> {
   const candidateSales = await db
     .select()
     .from(sales)
     .where(
       and(
         eq(sales.tenantId, tenantId),
-        inArray(sales.status, ['returned', 'partially_returned'])
+        inArray(sales.status, ['returned', 'partially_returned']),
+        ...(branchIds ? [inArray(sales.branchId, branchIds)] : [])
       )
     );
 
@@ -620,15 +642,21 @@ async function reconcileCreditReturnsForTenant(tenantId: string): Promise<void> 
 }
 
 // --- POS SALES ---
-posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, requirePermission('sales:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const branchId = req.query.branchId as string | undefined;
 
-    await reconcileCreditReturnsForTenant(tenantId);
-
+    if (branchId && !canAccessBranch(req, branchId)) {
+      return res.status(403).json({ error: 'You are not assigned to this branch.' });
+    }
+    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
     const conditions = [eq(sales.tenantId, tenantId)];
     if (branchId) conditions.push(eq(sales.branchId, branchId));
+    else if (!req.branchAccessAll) {
+      if (!req.branchIds?.length) return res.json({ data: [] });
+      conditions.push(inArray(sales.branchId, req.branchIds));
+    }
 
     const saleRows = await db
       .select()
@@ -725,7 +753,7 @@ posAndSalesRouter.get('/sales', requireAuth, requireTenantContext, async (req: A
   }
 });
 
-posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, requirePermission('sales:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const [sale] = await db
@@ -734,6 +762,9 @@ posAndSalesRouter.get('/sales/:id', requireAuth, requireTenantContext, async (re
       .where(and(eq(sales.id, req.params.id), eq(sales.tenantId, tenantId)));
 
     if (!sale) return res.status(404).json({ error: 'Sale not found.' });
+    if (!canAccessBranch(req, sale.branchId)) {
+      return res.status(404).json({ error: 'Sale not found.' });
+    }
 
     const [items, payList, [branch], [customer], returnRows, [cashier], prodRows] = await Promise.all([
       db.select().from(saleItems).where(eq(saleItems.saleId, sale.id)),
@@ -825,6 +856,9 @@ posAndSalesRouter.post(
 
       const branch = await verifyBranchBelongsToTenant(tenant.id, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       const invoiceDiscCents = Math.max(0, toCents(invoiceDiscount));
       const hasAnyLineDiscount = items.some((i: { discount?: string | number }) => toCents(i.discount) > 0);
@@ -947,7 +981,7 @@ posAndSalesRouter.patch(
           .from(sales)
           .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenant.id)));
 
-        if (!sale) throw new Error('SALE_NOT_FOUND');
+        if (!sale || !canAccessBranch(req, sale.branchId)) throw new Error('SALE_NOT_FOUND');
         if (sale.status !== 'completed') {
           throw new Error('SALE_HAS_RETURNS');
         }
@@ -1484,7 +1518,9 @@ posAndSalesRouter.post(
         .select()
         .from(sales)
         .where(and(eq(sales.id, req.params.id), eq(sales.tenantId, tenantId)));
-      if (!sale) return res.status(404).json({ error: 'Sale not found.' });
+      if (!sale || !canAccessBranch(req, sale.branchId)) {
+        return res.status(404).json({ error: 'Sale not found.' });
+      }
 
       const [updated] = await db
         .update(sales)
@@ -1512,20 +1548,30 @@ posAndSalesRouter.post(
 );
 
 // --- RETURNS & REFUNDS ---
-posAndSalesRouter.get('/returns', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+posAndSalesRouter.get('/returns', requireAuth, requireTenantContext, requirePermission('returns:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
-    await reconcileCreditReturnsForTenant(tenantId);
+    await reconcileCreditReturnsForTenant(tenantId, req.branchAccessAll ? undefined : req.branchIds || []);
 
     const rows = await db
       .select()
       .from(returns)
-      .where(eq(returns.tenantId, tenantId))
+      .where(
+        and(
+          eq(returns.tenantId, tenantId),
+          ...(req.branchAccessAll ? [] : [inArray(returns.branchId, req.branchIds || [])])
+        )
+      )
       .orderBy(desc(returns.createdAt))
       .limit(100);
 
     const itemRows = await db.select().from(returnItems).where(eq(returnItems.tenantId, tenantId));
-    const saleRows = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
+    const saleRows = await db.select().from(sales).where(
+      and(
+        eq(sales.tenantId, tenantId),
+        ...(req.branchAccessAll ? [] : [inArray(sales.branchId, req.branchIds || [])])
+      )
+    );
     const prodRows = await db.select().from(products).where(eq(products.tenantId, tenantId));
     const sMap = new Map(saleRows.map((s) => [s.id, s]));
     const pMap = new Map(prodRows.map((p) => [p.id, p]));

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Plus, Search, Building2, Download, ShieldCheck, Lock } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { ALL_PERMISSIONS } from '../server/rbac.ts';
 import { useToast } from '../components/ui/Toast';
 import { formatDateTime } from '../utils/formatters';
 import type { AuditLog } from '../types/hims';
@@ -13,6 +14,8 @@ interface StaffRow {
   role: string;
   status: string;
   permissions: string[];
+  branchIds?: string[];
+  defaultBranchId?: string | null;
   createdAt: string;
 }
 
@@ -37,6 +40,9 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   const [staffEmail, setStaffEmail] = useState('');
   const [staffName, setStaffName] = useState('');
   const [staffRole, setStaffRole] = useState('cashier');
+  const [staffBranchIds, setStaffBranchIds] = useState<string[]>([]);
+  const [permissionDrafts, setPermissionDrafts] = useState<Record<string, string[]>>({});
+  const [branchDrafts, setBranchDrafts] = useState<Record<string, string[]>>({});
   const [staffAllowSaleEdit, setStaffAllowSaleEdit] = useState(false);
   const [staffAllowRegister, setStaffAllowRegister] = useState(false);
 
@@ -73,6 +79,12 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (staffBranchIds.length === 0 && branches.length > 0) {
+      setStaffBranchIds([branches[0].id]);
+    }
+  }, [branches, staffBranchIds.length]);
 
   useEffect(() => {
     if (activeTenant) {
@@ -118,6 +130,8 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
           email: staffEmail,
           displayName: staffName,
           role: staffRole,
+          branchIds: ['owner', 'manager'].includes(staffRole) ? [] : staffBranchIds,
+          defaultBranchId: staffBranchIds[0] || null,
           authorizeSaleEdit: isOwner ? staffAllowSaleEdit : false,
           authorizeRegisterManage: staffAllowRegister,
         }),
@@ -127,6 +141,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
       setStaffName('');
       setStaffAllowSaleEdit(false);
       setStaffAllowRegister(false);
+      setStaffBranchIds(branches[0]?.id ? [branches[0].id] : []);
       await loadAdminData();
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to add staff member.', 'error');
@@ -135,7 +150,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
 
   const handleUpdateStaff = async (
     id: string,
-    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean }
+    patch: { role?: string; status?: string; authorizeSaleEdit?: boolean; authorizeRegisterManage?: boolean; branchIds?: string[]; defaultBranchId?: string | null; permissions?: string[] }
   ) => {
     try {
       await apiFetch(`/users/${id}`, {
@@ -288,6 +303,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                     <th className="px-4 py-3 font-medium">Staff Member</th>
                     <th className="px-4 py-3 font-medium">Role</th>
+                    <th className="px-4 py-3 font-medium">Assigned Branches</th>
                     <th className="px-4 py-3 font-medium">Register Access</th>
                     <th className="px-4 py-3 font-medium">Edit Sales Access</th>
                     <th className="px-4 py-3 font-medium">Status</th>
@@ -327,7 +343,27 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                                 ? 'The active Owner role cannot be removed from your account or the sole owner.'
                                 : undefined
                             }
-                            onChange={(e) => handleUpdateStaff(s.id, { role: e.target.value })}
+                            onChange={(e) => {
+                              const nextRole = e.target.value;
+                              setBranchDrafts((current) => {
+                                const next = { ...current };
+                                delete next[s.id];
+                                return next;
+                              });
+                              setPermissionDrafts((current) => {
+                                const next = { ...current };
+                                delete next[s.id];
+                                return next;
+                              });
+                              const nextBranchIds = ['owner', 'manager'].includes(nextRole)
+                                ? []
+                                : (s.branchIds?.length ? s.branchIds : branches[0]?.id ? [branches[0].id] : []);
+                              handleUpdateStaff(s.id, {
+                                role: nextRole,
+                                branchIds: nextBranchIds,
+                                defaultBranchId: nextBranchIds[0] || s.defaultBranchId || null,
+                              });
+                            }}
                             className="border border-slate-300 rounded px-2 py-1 text-xs capitalize disabled:bg-slate-100 disabled:text-slate-600"
                           >
                             {isOwner && <option value="owner">Owner</option>}
@@ -337,6 +373,94 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                             <option value="procurement">Procurement</option>
                             <option value="accountant">Accountant</option>
                           </select>
+                          <details className="mt-2">
+                            <summary className="cursor-pointer text-[10px] font-semibold text-blue-700 hover:text-blue-900">
+                              Manage permissions
+                            </summary>
+                            {isStaffOwner ? (
+                              <p className="mt-1 text-[10px] text-slate-500">Owner accounts always retain all permissions.</p>
+                            ) : (
+                              <div className="mt-2 space-y-2">
+                                <select
+                                  multiple
+                                  aria-label={`Permissions for ${s.displayName}`}
+                                  value={permissionDrafts[s.id] ?? s.permissions ?? []}
+                                  onChange={(e) => setPermissionDrafts((current) => ({
+                                    ...current,
+                                    [s.id]: Array.from(e.target.selectedOptions, (option) => option.value),
+                                  }))}
+                                  className="w-52 min-h-36 border border-slate-300 rounded px-2 py-1 text-[10px]"
+                                >
+                                  {ALL_PERMISSIONS.map((permission) => (
+                                    <option key={permission} value={permission}>
+                                      {permission.replace(/[:_]/g, ' ')}
+                                    </option>
+                                  ))}
+                                </select>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpdateStaff(s.id, {
+                                      permissions: permissionDrafts[s.id] ?? s.permissions ?? [],
+                                    })}
+                                    className="rounded bg-blue-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-blue-700"
+                                  >
+                                    Save permissions
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPermissionDrafts((current) => {
+                                      const next = { ...current };
+                                      delete next[s.id];
+                                      return next;
+                                    })}
+                                    className="text-[10px] text-slate-500 hover:text-slate-800"
+                                  >
+                                    Reset
+                                  </button>
+                                </div>
+                                <p className="text-[9px] text-slate-500">Hold Ctrl (Windows) or Command (Mac) to select multiple permissions. An empty selection removes all non-owner permissions.</p>
+                              </div>
+                            )}
+                          </details>
+                        </td>
+                        <td className="px-4 py-3 min-w-48">
+                          {['owner', 'manager'].includes(s.role) ? (
+                            <span className="text-[11px] font-semibold text-teal-800">All branches</span>
+                          ) : (
+                            <>
+                            <select
+                              multiple
+                              aria-label={`Assigned branches for ${s.displayName}`}
+                              value={branchDrafts[s.id] ?? s.branchIds ?? []}
+                              onChange={(e) => setBranchDrafts((current) => ({
+                                ...current,
+                                [s.id]: Array.from(e.target.selectedOptions, (option) => option.value),
+                              }))}
+                              className="w-40 min-h-16 border border-slate-300 rounded px-2 py-1 text-[11px]"
+                            >
+                              {branches.map((branch) => (
+                                <option key={branch.id} value={branch.id}>{branch.name}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={(branchDrafts[s.id] ?? s.branchIds ?? []).length === 0}
+                              onClick={() => {
+                                const nextIds = branchDrafts[s.id] ?? s.branchIds ?? [];
+                                handleUpdateStaff(s.id, {
+                                  branchIds: nextIds,
+                                  defaultBranchId: nextIds.includes(s.defaultBranchId || '')
+                                    ? s.defaultBranchId
+                                    : nextIds[0] || null,
+                                });
+                              }}
+                              className="mt-1 rounded border border-slate-300 px-2 py-1 text-[10px] font-semibold text-slate-700 disabled:opacity-40"
+                            >
+                              Save branches
+                            </button>
+                            </>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           {hasRoleDefaultRegister ? (
@@ -510,6 +634,23 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                 {isOwner && <option value="owner">Owner</option>}
               </select>
             </div>
+            {!['owner', 'manager'].includes(staffRole) && (
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Assigned Branches</label>
+                <select
+                  multiple
+                  required
+                  value={staffBranchIds}
+                  onChange={(e) => setStaffBranchIds(Array.from(e.target.selectedOptions, (option) => option.value))}
+                  className="w-full min-h-24 border border-slate-300 rounded-lg px-2 py-2 text-xs"
+                >
+                  {branches.map((branch) => (
+                    <option key={branch.id} value={branch.id}>{branch.name}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[10px] text-slate-500">Hold Ctrl (Windows) or Command (Mac) to select multiple branches.</p>
+              </div>
+            )}
             {!['owner', 'cashier', 'manager'].includes(staffRole) && (
               <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg p-2.5 cursor-pointer">
                 <input

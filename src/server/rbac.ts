@@ -10,7 +10,9 @@ export const ALL_PERMISSIONS = [
   'pos:sell',
   'pos:discount',
   'pos:reprint',
+  'sales:view',
   'sales:edit',
+  'returns:view',
   'returns:process',
   'shifts:manage',
   'inventory:view',
@@ -38,6 +40,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
     'pos:sell',
     'pos:discount',
     'pos:reprint',
+    'sales:view',
+    'returns:view',
     'returns:process',
     'shifts:manage',
     'inventory:view',
@@ -57,6 +61,8 @@ export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
   cashier: [
     'pos:sell',
     'pos:reprint',
+    'sales:view',
+    'returns:view',
     'shifts:manage',
     'inventory:view',
     'customers:manage',
@@ -79,6 +85,9 @@ export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
   accountant: [
     'inventory:view',
     'customers:manage',
+    'customers:credit',
+    'sales:view',
+    'returns:view',
     'expenses:manage',
     'reports:view',
     'reports:financial',
@@ -88,12 +97,22 @@ export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
 
 export function resolveEffectivePermissions(
   role: string,
-  customPermissions: string[] = []
+  customPermissions: string[] | null = null
 ): PermissionKey[] {
-  const base = ROLE_PERMISSIONS[(role as RoleKey)] ?? ROLE_PERMISSIONS.cashier;
-  if (!customPermissions || customPermissions.length === 0) {
-    return base;
+  // Owners always retain the complete permission set.
+  if (role === 'owner') return [...ROLE_PERMISSIONS.owner];
+
+  // New and migrated memberships use the stored array as an explicit
+  // allow-list. An empty array therefore means no permissions, not defaults.
+  if (Array.isArray(customPermissions)) {
+    const valid = new Set<string>(ALL_PERMISSIONS);
+    return Array.from(
+      new Set(customPermissions.filter((permission): permission is PermissionKey =>
+        valid.has(permission)
+      ))
+    );
   }
-  const merged = new Set<PermissionKey>([...base, ...(customPermissions as PermissionKey[])]);
-  return Array.from(merged);
+
+  // Only memberships that have not yet been migrated use role defaults.
+  return [...(ROLE_PERMISSIONS[(role as RoleKey)] ?? ROLE_PERMISSIONS.cashier)];
 }

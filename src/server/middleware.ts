@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { and, eq, ne } from 'drizzle-orm';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db, ensureSchemaUpgrades } from '../db/index.ts';
-import { auditLogs, branches, tenantUsers, tenants, users } from '../db/schema.ts';
+import { auditLogs, branches, tenantUserBranches, tenantUsers, tenants, users } from '../db/schema.ts';
 import { PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from './rbac.ts';
 
 export interface DbUser {
@@ -19,6 +19,8 @@ export interface AuthRequest extends Request {
   membership?: typeof tenantUsers.$inferSelect;
   effectiveRole?: string;
   permissions?: PermissionKey[];
+  branchAccessAll?: boolean;
+  branchIds?: string[];
   correlationId?: string;
 }
 
@@ -150,6 +152,25 @@ export async function requireTenantContext(req: AuthRequest, res: Response, next
     req.tenant = tenant;
     req.membership = selectedMembership;
 
+    // Owners and managers are tenant-wide. Other staff are restricted to
+    // explicitly assigned branches; an empty assignment list grants no branch.
+    req.branchAccessAll =
+      selectedMembership.role === 'owner' || selectedMembership.role === 'manager';
+    if (req.branchAccessAll) {
+      req.branchIds = [];
+    } else {
+      const assignments = await db
+        .select({ branchId: tenantUserBranches.branchId })
+        .from(tenantUserBranches)
+        .where(
+          and(
+            eq(tenantUserBranches.tenantId, tenant.id),
+            eq(tenantUserBranches.tenantUserId, selectedMembership.id)
+          )
+        );
+      req.branchIds = assignments.map((assignment) => assignment.branchId);
+    }
+
     // If an Owner uses role-preview header to test lower-privilege UX, only allow narrowing permissions
     const previewRole = req.headers['x-role-preview'] as string | undefined;
     if (
@@ -207,10 +228,23 @@ export function requirePermission(permission: PermissionKey) {
   };
 }
 
+export function canAccessBranch(req: AuthRequest, branchId: string): boolean {
+  if (req.branchAccessAll === true) return true;
+  return Array.isArray(req.branchIds) && req.branchIds.includes(branchId);
+}
+
+export function canAccessAnyBranch(req: AuthRequest): boolean {
+  return req.branchAccessAll === true || (Array.isArray(req.branchIds) && req.branchIds.length > 0);
+}
+
 export async function verifyBranchBelongsToTenant(tenantId: string, branchId: string) {
   const [branch] = await db
     .select()
     .from(branches)
-    .where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId)));
+.where(and(
+      eq(branches.id, branchId),
+      eq(branches.tenantId, tenantId),
+      eq(branches.isActive, true)
+    ));
   return branch || null;
 }

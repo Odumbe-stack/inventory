@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -8,6 +8,7 @@ import {
   categories,
   tenants,
   tenantUsers,
+  tenantUserBranches,
   unitsOfMeasure,
   users,
 } from '../../db/schema.ts';
@@ -95,8 +96,17 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .where(and(eq(tenantUsers.email, dbUser.email), eq(tenantUsers.status, 'active')));
 
     const requestedTenantId = req.headers['x-tenant-id'] as string | undefined;
-    const activeMembership =
-      memberships.find((m) => m.tenantId === requestedTenantId) || memberships[0];
+    const requestedMembership = requestedTenantId
+      ? memberships.find((m) => m.tenantId === requestedTenantId)
+      : undefined;
+
+    // Never silently fall back to another business when the client explicitly
+    // requests a tenant. This keeps /me consistent with requireTenantContext.
+    if (requestedTenantId && !requestedMembership) {
+      return res.status(403).json({ error: 'Access denied for the requested business tenant.' });
+    }
+
+    const activeMembership = requestedMembership || memberships[0];
 
     if (!activeMembership) {
       return res.status(403).json({ error: 'No active business membership.' });
@@ -106,6 +116,10 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .select()
       .from(tenants)
       .where(eq(tenants.id, activeMembership.tenantId));
+
+    if (!activeTenant || activeTenant.status !== 'active') {
+      return res.status(403).json({ error: 'Business account is inactive or unavailable.' });
+    }
 
     const tenantBranches = await db
       .select()
@@ -392,10 +406,18 @@ authAndTenantsRouter.patch(
 // GET /api/v1/branches
 authAndTenantsRouter.get('/branches', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {
+    const conditions = [
+      eq(branches.tenantId, req.tenant!.id),
+      eq(branches.isActive, true),
+    ];
+    if (!req.branchAccessAll) {
+      if (!req.branchIds?.length) return res.json({ data: [] });
+      conditions.push(inArray(branches.id, req.branchIds));
+    }
     const rows = await db
       .select()
       .from(branches)
-      .where(eq(branches.tenantId, req.tenant!.id))
+      .where(and(...conditions))
       .orderBy(branches.code);
     res.json({ data: rows });
   } catch (err) {
@@ -474,7 +496,27 @@ authAndTenantsRouter.get(
         .from(tenantUsers)
         .where(eq(tenantUsers.tenantId, req.tenant!.id))
         .orderBy(desc(tenantUsers.createdAt));
-      res.json({ data: rows });
+      const membershipIds = rows.map((row) => row.id);
+      const assignments = membershipIds.length
+        ? await db.select().from(tenantUserBranches).where(
+            and(
+              eq(tenantUserBranches.tenantId, req.tenant!.id),
+              inArray(tenantUserBranches.tenantUserId, membershipIds)
+            )
+          )
+        : [];
+      const branchIdsByMembership = new Map<string, string[]>();
+      for (const assignment of assignments) {
+        const existingIds = branchIdsByMembership.get(assignment.tenantUserId) || [];
+        existingIds.push(assignment.branchId);
+        branchIdsByMembership.set(assignment.tenantUserId, existingIds);
+      }
+      res.json({
+        data: rows.map((row) => ({
+          ...row,
+          branchIds: branchIdsByMembership.get(row.id) || [],
+        })),
+      });
     } catch (err) {
       console.error('Error listing users:', err);
       res.status(500).json({ error: 'Failed to load staff accounts.' });
@@ -490,7 +532,7 @@ authAndTenantsRouter.post(
   requirePermission('admin:users'),
   async (req: AuthRequest, res) => {
     try {
-      const { email, displayName, role, defaultBranchId, permissions, authorizeSaleEdit, authorizeRegisterManage } = req.body;
+      const { email, displayName, role, defaultBranchId, branchIds, permissions, authorizeSaleEdit, authorizeRegisterManage } = req.body;
       if (!email || !displayName || !role) {
         return res.status(400).json({ error: 'Email, display name, and role are required.' });
       }
@@ -499,6 +541,19 @@ authAndTenantsRouter.post(
       }
       if (role === 'owner' && req.effectiveRole !== 'owner') {
         return res.status(403).json({ error: 'Only the business owner can assign the Owner role.' });
+      }
+      if (defaultBranchId) {
+        const validDefault = await db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(
+            eq(branches.id, defaultBranchId),
+            eq(branches.tenantId, req.tenant!.id),
+            eq(branches.isActive, true)
+          ));
+        if (!validDefault.length) {
+          return res.status(400).json({ error: 'Default branch must be an active branch in this business.' });
+        }
       }
 
       const validPermSet = new Set<string>(ALL_PERMISSIONS);
@@ -514,8 +569,46 @@ authAndTenantsRouter.post(
         });
       }
 
+      let assignedBranchIds: string[] = [];
+      if (role !== 'owner' && role !== 'manager') {
+        const requestedBranchIds = Array.isArray(branchIds)
+          ? Array.from(new Set(branchIds.filter((id): id is string => typeof id === 'string')))
+          : defaultBranchId
+            ? [defaultBranchId]
+            : [];
+        if (requestedBranchIds.length === 0) {
+          const [firstBranch] = await db
+            .select({ id: branches.id })
+            .from(branches)
+            .where(and(eq(branches.tenantId, req.tenant!.id), eq(branches.isActive, true)))
+            .orderBy(branches.createdAt)
+            .limit(1);
+          if (firstBranch) requestedBranchIds.push(firstBranch.id);
+        }
+        if (requestedBranchIds.length === 0) {
+          return res.status(400).json({ error: 'Assign this staff member to at least one active branch.' });
+        }
+        const validBranches = await db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(
+            eq(branches.tenantId, req.tenant!.id),
+            eq(branches.isActive, true),
+            inArray(branches.id, requestedBranchIds)
+          ));
+        if (validBranches.length !== requestedBranchIds.length) {
+          return res.status(400).json({ error: 'One or more selected branches are invalid or inactive.' });
+        }
+        assignedBranchIds = requestedBranchIds;
+      }
+
+      const selectedDefaultBranchId =
+        assignedBranchIds.length > 0
+          ? (defaultBranchId && assignedBranchIds.includes(defaultBranchId) ? defaultBranchId : assignedBranchIds[0])
+          : defaultBranchId || null;
+
       const basePerms =
-        requestedPerms && requestedPerms.length > 0
+        requestedPerms !== null
           ? Array.from(new Set(requestedPerms))
           : [...ROLE_PERMISSIONS[role as RoleKey]];
       let rolePerms =
@@ -533,11 +626,23 @@ authAndTenantsRouter.post(
           email: email.trim().toLowerCase(),
           displayName: displayName.trim(),
           role,
-          defaultBranchId: defaultBranchId || null,
+          defaultBranchId: selectedDefaultBranchId,
           permissions: rolePerms,
+          permissionsInitialized: true,
+          branchAssignmentsInitialized: true,
           status: 'active',
         })
         .returning();
+
+      if (assignedBranchIds.length > 0) {
+        await db.insert(tenantUserBranches).values(
+          assignedBranchIds.map((branchId) => ({
+            tenantId: req.tenant!.id,
+            tenantUserId: created.id,
+            branchId,
+          }))
+        );
+      }
 
       await db.insert(auditLogs).values({
         tenantId: req.tenant!.id,
@@ -553,7 +658,7 @@ authAndTenantsRouter.post(
         },
       });
 
-      res.status(201).json({ data: created });
+      res.status(201).json({ data: { ...created, branchIds: assignedBranchIds } });
     } catch (err: unknown) {
       const pgErr = err as { code?: string };
       if (pgErr?.code === '23505') {
@@ -574,7 +679,7 @@ authAndTenantsRouter.patch(
   async (req: AuthRequest, res) => {
     try {
       const targetId = req.params.id;
-      const { role, permissions, status, displayName, defaultBranchId, authorizeSaleEdit, authorizeRegisterManage } = req.body;
+      const { role, permissions, status, displayName, defaultBranchId, branchIds, authorizeSaleEdit, authorizeRegisterManage } = req.body;
 
       const [existing] = await db
         .select()
@@ -583,6 +688,19 @@ authAndTenantsRouter.patch(
 
       if (!existing) {
         return res.status(404).json({ error: 'Staff member not found.' });
+      }
+      if (defaultBranchId) {
+        const validDefault = await db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(
+            eq(branches.id, defaultBranchId),
+            eq(branches.tenantId, req.tenant!.id),
+            eq(branches.isActive, true)
+          ));
+        if (!validDefault.length) {
+          return res.status(400).json({ error: 'Default branch must be an active branch in this business.' });
+        }
       }
 
       const nextRole = role && role in ROLE_PERMISSIONS ? role : existing.role;
@@ -700,17 +818,88 @@ authAndTenantsRouter.patch(
             ? status
             : existing.status;
 
+      let nextBranchIds: string[] = [];
+      if (nextRole !== 'owner' && nextRole !== 'manager') {
+        const currentAssignments = await db
+          .select({ branchId: tenantUserBranches.branchId })
+          .from(tenantUserBranches)
+          .where(and(
+            eq(tenantUserBranches.tenantId, req.tenant!.id),
+            eq(tenantUserBranches.tenantUserId, existing.id)
+          ));
+        const requested = Array.isArray(branchIds)
+          ? Array.from(new Set(branchIds.filter((id): id is string => typeof id === 'string')))
+          : currentAssignments.map((assignment) => assignment.branchId);
+        if (requested.length > 0) {
+          const validBranches = await db
+            .select({ id: branches.id })
+            .from(branches)
+            .where(and(
+              eq(branches.tenantId, req.tenant!.id),
+              eq(branches.isActive, true),
+              inArray(branches.id, requested)
+            ));
+          if (validBranches.length !== requested.length) {
+            return res.status(400).json({ error: 'One or more selected branches are invalid or inactive.' });
+          }
+          nextBranchIds = requested;
+        } else {
+          const fallbackId = defaultBranchId !== undefined ? defaultBranchId : existing.defaultBranchId;
+          if (fallbackId) {
+            const validBranch = await db
+              .select({ id: branches.id })
+              .from(branches)
+              .where(and(
+                eq(branches.id, fallbackId),
+                eq(branches.tenantId, req.tenant!.id),
+                eq(branches.isActive, true)
+              ));
+            if (validBranch.length) nextBranchIds = [fallbackId];
+          }
+        }
+        if (nextBranchIds.length === 0) {
+          return res.status(400).json({ error: 'Assign this staff member to at least one active branch.' });
+        }
+      }
+
+      const nextDefaultBranchId =
+        nextBranchIds.length > 0
+          ? (defaultBranchId && nextBranchIds.includes(defaultBranchId)
+              ? defaultBranchId
+              : existing.defaultBranchId && nextBranchIds.includes(existing.defaultBranchId)
+                ? existing.defaultBranchId
+                : nextBranchIds[0])
+          : (defaultBranchId !== undefined ? defaultBranchId : existing.defaultBranchId);
+
       const [updated] = await db
         .update(tenantUsers)
         .set({
           role: nextRole,
           permissions: nextPerms,
+          permissionsInitialized: true,
           status: nextStatus,
           displayName: displayName ?? existing.displayName,
-          defaultBranchId: defaultBranchId !== undefined ? defaultBranchId : existing.defaultBranchId,
+          defaultBranchId: nextDefaultBranchId,
+          branchAssignmentsInitialized: true,
         })
         .where(and(eq(tenantUsers.id, targetId), eq(tenantUsers.tenantId, req.tenant!.id)))
         .returning();
+
+      await db.delete(tenantUserBranches).where(
+        and(
+          eq(tenantUserBranches.tenantId, req.tenant!.id),
+          eq(tenantUserBranches.tenantUserId, existing.id)
+        )
+      );
+      if (nextBranchIds.length > 0) {
+        await db.insert(tenantUserBranches).values(
+          nextBranchIds.map((branchId) => ({
+            tenantId: req.tenant!.id,
+            tenantUserId: existing.id,
+            branchId,
+          }))
+        );
+      }
 
       await db.insert(auditLogs).values({
         tenantId: req.tenant!.id,
@@ -732,7 +921,7 @@ authAndTenantsRouter.patch(
         },
       });
 
-      res.json({ data: updated });
+      res.json({ data: { ...updated, branchIds: nextBranchIds } });
     } catch (err) {
       console.error('Error updating staff user:', err);
       res.status(500).json({ error: 'Failed to update staff account.' });
