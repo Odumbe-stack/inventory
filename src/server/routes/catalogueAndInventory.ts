@@ -1801,6 +1801,7 @@ catalogueAndInventoryRouter.get(
         eq(purchaseOrderItems.productId, productId),
       ];
       if (branchId) poConditions.push(eq(purchaseOrders.branchId, branchId));
+      else if (!req.branchAccessAll) poConditions.push(inArray(purchaseOrders.branchId, req.branchIds || []));
 
       const poRows = await db
         .select({
@@ -1842,7 +1843,14 @@ catalogueAndInventoryRouter.get(
         .from(goodsReceipts)
         .innerJoin(purchaseOrders, eq(goodsReceipts.purchaseOrderId, purchaseOrders.id))
         .innerJoin(suppliers, eq(purchaseOrders.supplierId, suppliers.id))
-        .where(eq(goodsReceipts.tenantId, tenantId));
+        .where(and(
+          eq(goodsReceipts.tenantId, tenantId),
+          ...(branchId
+            ? [eq(purchaseOrders.branchId, branchId)]
+            : req.branchAccessAll
+              ? []
+              : [inArray(purchaseOrders.branchId, req.branchIds || [])])
+        ));
       const grnById = new Map(grnRows.map((g) => [g.id, g]));
 
       const retRows = await db
@@ -1854,13 +1862,31 @@ catalogueAndInventoryRouter.get(
         .from(returns)
         .innerJoin(sales, eq(returns.originalSaleId, sales.id))
         .leftJoin(customers, eq(sales.customerId, customers.id))
-        .where(eq(returns.tenantId, tenantId));
+        .where(and(
+          eq(returns.tenantId, tenantId),
+          ...(branchId
+            ? [eq(returns.branchId, branchId)]
+            : req.branchAccessAll
+              ? []
+              : [inArray(returns.branchId, req.branchIds || [])])
+        ));
       const retById = new Map(retRows.map((r) => [r.id, r]));
 
       const trfRows = await db
         .select()
         .from(stockTransfers)
-        .where(and(eq(stockTransfers.tenantId, tenantId), eq(stockTransfers.productId, productId)))
+        .where(and(
+          eq(stockTransfers.tenantId, tenantId),
+          eq(stockTransfers.productId, productId),
+          ...(branchId
+            ? [or(eq(stockTransfers.fromBranchId, branchId), eq(stockTransfers.toBranchId, branchId))!]
+            : req.branchAccessAll
+              ? []
+              : [
+                  inArray(stockTransfers.fromBranchId, req.branchIds || []),
+                  inArray(stockTransfers.toBranchId, req.branchIds || []),
+                ])
+        ))
         .orderBy(desc(stockTransfers.dispatchedAt))
         .limit(200);
       const trfById = new Map(trfRows.map((t) => [t.id, t]));
