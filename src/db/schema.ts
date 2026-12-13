@@ -81,12 +81,30 @@ export const tenantUsers = pgTable(
     role: text('role').notNull().default('cashier'), // owner | manager | cashier | storekeeper | procurement | accountant
     defaultBranchId: uuid('default_branch_id').references(() => branches.id, { onDelete: 'set null' }),
     permissions: jsonb('permissions').$type<string[]>().notNull().default([]),
+    branchAssignmentsInitialized: boolean('branch_assignments_initialized').notNull().default(false),
     status: text('status').notNull().default('active'), // active | inactive
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     uniqueIndex('tenant_users_tenant_email_idx').on(table.tenantId, table.email),
     index('tenant_users_user_idx').on(table.userId),
+  ]
+);
+
+// Staff may be assigned to more than one branch within the same tenant.
+export const tenantUserBranches = pgTable(
+  'tenant_user_branches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id').notNull().references(() => tenants.id, { onDelete: 'restrict' }),
+    tenantUserId: uuid('tenant_user_id').notNull().references(() => tenantUsers.id, { onDelete: 'cascade' }),
+    branchId: uuid('branch_id').notNull().references(() => branches.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('tenant_user_branches_membership_branch_idx').on(table.tenantUserId, table.branchId),
+    index('tenant_user_branches_tenant_membership_idx').on(table.tenantId, table.tenantUserId),
+    index('tenant_user_branches_tenant_branch_idx').on(table.tenantId, table.branchId),
   ]
 );
 
