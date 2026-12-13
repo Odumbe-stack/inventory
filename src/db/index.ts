@@ -205,6 +205,8 @@ export async function ensureSchemaUpgrades(): Promise<void> {
       await pool.query(`
         ALTER TABLE tenant_users
           ADD COLUMN IF NOT EXISTS branch_assignments_initialized boolean NOT NULL DEFAULT false;
+        ALTER TABLE tenant_users
+          ADD COLUMN IF NOT EXISTS permissions_initialized boolean NOT NULL DEFAULT false;
 
         CREATE UNIQUE INDEX IF NOT EXISTS branches_id_tenant_uidx
           ON branches(id, tenant_id);
@@ -257,19 +259,38 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         SET branch_assignments_initialized = true
         WHERE branch_assignments_initialized = false;
 
-        -- Preserve existing staff visibility while making sales/returns reads
-        -- explicit permissions for the updated API routes.
-        UPDATE tenant_users
+        -- One-time permission migration: preserve explicit non-empty lists;
+        -- initialize legacy empty lists from their role defaults, then mark
+        -- the result as an explicit allow-list so later revocations persist.
+        UPDATE tenant_users tu
         SET permissions = (
           SELECT jsonb_agg(permission)
           FROM (
-            SELECT jsonb_array_elements_text(tenant_users.permissions) AS permission
+            SELECT jsonb_array_elements_text(
+              CASE
+                WHEN jsonb_typeof(tu.permissions) = 'array'
+                  AND jsonb_array_length(tu.permissions) > 0
+                  THEN tu.permissions
+                ELSE CASE tu.role
+                  WHEN 'manager' THEN '["pos:sell","pos:discount","pos:reprint","returns:process","shifts:manage","inventory:view","inventory:adjust","inventory:transfer","products:manage","purchasing:manage","purchasing:receive","customers:manage","customers:credit","expenses:manage","reports:view","reports:financial","admin:users","admin:audit"]'::jsonb
+                  WHEN 'cashier' THEN '["pos:sell","pos:reprint","shifts:manage","inventory:view","customers:manage"]'::jsonb
+                  WHEN 'storekeeper' THEN '["inventory:view","inventory:adjust","inventory:transfer","products:manage","purchasing:receive","reports:view"]'::jsonb
+                  WHEN 'procurement' THEN '["inventory:view","products:manage","purchasing:manage","purchasing:receive","reports:view"]'::jsonb
+                  WHEN 'accountant' THEN '["inventory:view","customers:manage","expenses:manage","reports:view","reports:financial","admin:audit"]'::jsonb
+                  ELSE '[]'::jsonb
+                END
+              END
+            ) AS permission
             UNION SELECT 'sales:view'
             UNION SELECT 'returns:view'
           ) AS effective_permissions
         )
-        WHERE role IN ('owner','manager','cashier','storekeeper','procurement','accountant')
-          AND jsonb_typeof(permissions) = 'array';
+        WHERE tu.permissions_initialized = false
+          AND jsonb_typeof(tu.permissions) = 'array';
+
+        UPDATE tenant_users
+        SET permissions_initialized = true
+        WHERE permissions_initialized = false;
 
       `);
       await pool.query(`
