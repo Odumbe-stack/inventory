@@ -1007,7 +1007,6 @@ purchasingAndContactsRouter.post(
             .update(purchaseOrders)
             .set({
               paidAmount: sql`${purchaseOrders.paidAmount} + ${fromCents(amtCents)}`,
-              updatedAt: new Date(),
             })
             .where(and(eq(purchaseOrders.id, linkedPoId), eq(purchaseOrders.tenantId, tenantId)));
         }
