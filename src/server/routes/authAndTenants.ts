@@ -608,7 +608,7 @@ authAndTenantsRouter.post(
           : defaultBranchId || null;
 
       const basePerms =
-        requestedPerms && requestedPerms.length > 0
+        requestedPerms !== null
           ? Array.from(new Set(requestedPerms))
           : [...ROLE_PERMISSIONS[role as RoleKey]];
       let rolePerms =
@@ -628,6 +628,7 @@ authAndTenantsRouter.post(
           role,
           defaultBranchId: selectedDefaultBranchId,
           permissions: rolePerms,
+          permissionsInitialized: true,
           branchAssignmentsInitialized: true,
           status: 'active',
         })
@@ -875,6 +876,7 @@ authAndTenantsRouter.patch(
         .set({
           role: nextRole,
           permissions: nextPerms,
+          permissionsInitialized: true,
           status: nextStatus,
           displayName: displayName ?? existing.displayName,
           defaultBranchId: nextDefaultBranchId,
