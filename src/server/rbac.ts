@@ -90,10 +90,22 @@ export function resolveEffectivePermissions(
   role: string,
   customPermissions: string[] = []
 ): PermissionKey[] {
-  const base = ROLE_PERMISSIONS[(role as RoleKey)] ?? ROLE_PERMISSIONS.cashier;
-  if (!customPermissions || customPermissions.length === 0) {
-    return base;
+  // Owners retain the complete permission set. For every other role, the
+  // stored permissions array is the effective allow-list, not an additive
+  // extension of role defaults. This lets an administrator revoke inherited
+  // permissions as well as grant additional ones.
+  if (role === 'owner') return [...ROLE_PERMISSIONS.owner];
+
+  const valid = new Set<string>(ALL_PERMISSIONS);
+  if (Array.isArray(customPermissions) && customPermissions.length > 0) {
+    return Array.from(
+      new Set(customPermissions.filter((permission): permission is PermissionKey =>
+        valid.has(permission)
+      ))
+    );
   }
-  const merged = new Set<PermissionKey>([...base, ...(customPermissions as PermissionKey[])]);
-  return Array.from(merged);
+
+  // Compatibility for memberships created before explicit permission lists
+  // were stored. New/updated staff records persist their effective list.
+  return [...(ROLE_PERMISSIONS[(role as RoleKey)] ?? ROLE_PERMISSIONS.cashier)];
 }
