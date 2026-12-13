@@ -820,10 +820,10 @@ posAndSalesRouter.post(
   requireTenantContext,
   requirePermission('pos:sell'),
   async (req: AuthRequest, res) => {
+    const idempotencyKey =
+      (req.headers['idempotency-key'] as string)?.trim() || req.body.idempotencyKey?.trim() || null;
     try {
       const tenant = req.tenant!;
-      const idempotencyKey =
-        (req.headers['idempotency-key'] as string)?.trim() || req.body.idempotencyKey?.trim() || null;
 
       // Idempotency check (T-007)
       if (idempotencyKey) {
