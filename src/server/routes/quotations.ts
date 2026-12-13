@@ -190,7 +190,7 @@ async function enrichQuotations(tenantId: string, rows: Array<typeof quotations.
 }
 
 // GET /api/v1/quotations - List quotations (supports ?status=draft|active|converted|cancelled&branchId=...)
-quotationsRouter.get('/quotations', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+quotationsRouter.get('/quotations', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
@@ -220,7 +220,7 @@ quotationsRouter.get('/quotations', requireAuth, requireTenantContext, async (re
 });
 
 // GET /api/v1/quotations/:id - Single quotation
-quotationsRouter.get('/quotations/:id', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
+quotationsRouter.get('/quotations/:id', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
     const [quote] = await db
