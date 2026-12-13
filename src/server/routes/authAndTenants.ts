@@ -406,7 +406,10 @@ authAndTenantsRouter.patch(
 // GET /api/v1/branches
 authAndTenantsRouter.get('/branches', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {
-    const conditions = [eq(branches.tenantId, req.tenant!.id)];
+    const conditions = [
+      eq(branches.tenantId, req.tenant!.id),
+      eq(branches.isActive, true),
+    ];
     if (!req.branchAccessAll) {
       if (!req.branchIds?.length) return res.json({ data: [] });
       conditions.push(inArray(branches.id, req.branchIds));
@@ -538,6 +541,19 @@ authAndTenantsRouter.post(
       }
       if (role === 'owner' && req.effectiveRole !== 'owner') {
         return res.status(403).json({ error: 'Only the business owner can assign the Owner role.' });
+      }
+      if (defaultBranchId) {
+        const validDefault = await db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(
+            eq(branches.id, defaultBranchId),
+            eq(branches.tenantId, req.tenant!.id),
+            eq(branches.isActive, true)
+          ));
+        if (!validDefault.length) {
+          return res.status(400).json({ error: 'Default branch must be an active branch in this business.' });
+        }
       }
 
       const validPermSet = new Set<string>(ALL_PERMISSIONS);
@@ -671,6 +687,19 @@ authAndTenantsRouter.patch(
 
       if (!existing) {
         return res.status(404).json({ error: 'Staff member not found.' });
+      }
+      if (defaultBranchId) {
+        const validDefault = await db
+          .select({ id: branches.id })
+          .from(branches)
+          .where(and(
+            eq(branches.id, defaultBranchId),
+            eq(branches.tenantId, req.tenant!.id),
+            eq(branches.isActive, true)
+          ));
+        if (!validDefault.length) {
+          return res.status(400).json({ error: 'Default branch must be an active branch in this business.' });
+        }
       }
 
       const nextRole = role && role in ROLE_PERMISSIONS ? role : existing.role;
