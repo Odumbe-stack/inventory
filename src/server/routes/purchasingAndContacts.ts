@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -21,7 +21,7 @@ import {
   unitsOfMeasure,
 } from '../../db/schema.ts';
 import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
-import { AuthRequest, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
+import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 
 export const purchasingAndContactsRouter = Router();
 
@@ -184,7 +184,10 @@ purchasingAndContactsRouter.get('/purchase-orders', requireAuth, requireTenantCo
     const poRows = await db
       .select()
       .from(purchaseOrders)
-      .where(eq(purchaseOrders.tenantId, tenantId))
+      .where(and(
+        eq(purchaseOrders.tenantId, tenantId),
+        ...(req.branchAccessAll ? [] : [inArray(purchaseOrders.branchId, req.branchIds || [])])
+      ))
       .orderBy(desc(purchaseOrders.createdAt));
 
     const poItems = await db.select().from(purchaseOrderItems).where(eq(purchaseOrderItems.tenantId, tenantId));
@@ -236,6 +239,15 @@ purchasingAndContactsRouter.post(
 
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
       if (!branch) return res.status(404).json({ error: 'Branch not found.' });
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
+      if (!canAccessBranch(req, branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
 
       const [sup] = await db
         .select()
@@ -372,7 +384,7 @@ purchasingAndContactsRouter.post(
           .select()
           .from(purchaseOrders)
           .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)));
-        if (!po) throw new Error('PO_NOT_FOUND');
+        if (!po || !canAccessBranch(req, po.branchId)) throw new Error('PO_NOT_FOUND');
         if (po.status === 'received' || po.status === 'cancelled') {
           throw new Error('PO_CLOSED');
         }
@@ -1135,7 +1147,10 @@ purchasingAndContactsRouter.get('/expenses', requireAuth, requireTenantContext, 
       })
       .from(expenses)
       .innerJoin(branches, eq(expenses.branchId, branches.id))
-      .where(eq(expenses.tenantId, tenantId))
+      .where(and(
+        eq(expenses.tenantId, tenantId),
+        ...(req.branchAccessAll ? [] : [inArray(expenses.branchId, req.branchIds || [])])
+      ))
       .orderBy(desc(expenses.expenseDate), desc(expenses.createdAt));
 
     res.json({
