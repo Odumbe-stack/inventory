@@ -9,17 +9,14 @@ import { quotationsRouter } from '../src/server/routes/quotations.ts';
 import { purchasingAndContactsRouter } from '../src/server/routes/purchasingAndContacts.ts';
 import { reportsAndAuditRouter } from '../src/server/routes/reportsAndAudit.ts';
 import { mpesaRouter } from '../src/server/routes/mpesa.ts';
+import { securityHeaders } from '../src/server/securityHeaders.ts';
 
 const app = express();
 
 app.set('trust proxy', true);
 app.use(express.json({ limit: '2mb' }));
 
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  next();
-});
+app.use(securityHeaders);
 
 app.get('/api/v1/health', async (_req, res) => {
   try {
