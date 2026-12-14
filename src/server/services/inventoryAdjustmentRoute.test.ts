@@ -64,8 +64,8 @@ before(async () => {
     [productId, otherProductId, tenantId, unitId, otherTenantId, transferProductId],
   );
   await pool.query(
-    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '10.000', '0.000'), ($1, $4, $5, '12.000', '0.000'), ($1, $6, $5, '2.000', '0.000')",
-    [tenantId, branchId, productId, destinationBranchId, transferProductId, destinationBranchId],
+    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '10.000', '0.000'), ($1, $2, $5, '12.000', '0.000'), ($1, $4, $5, '2.000', '0.000')",
+    [tenantId, branchId, productId, destinationBranchId, transferProductId],
   );
 
   const { catalogueAndInventoryRouter } = await import('../routes/catalogueAndInventory.ts');
