@@ -89,10 +89,15 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
     setRolePreview,
     switchTenant,
     signOut,
+    updatePassword,
     hasPermission,
   } = useAuth();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordMessage, setPasswordMessage] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
   const workspacePanel = useWorkspacePanel();
   const hasActivePanel = Boolean(workspacePanel?.hasActivePanel);
   const setHostEl = workspacePanel?.setHostEl;
@@ -230,6 +235,62 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
               </select>
             </div>
           )}
+          <details className="text-xs">
+            <summary className="cursor-pointer text-teal-300 hover:text-teal-200 font-medium">Change password</summary>
+            <form
+              className="mt-2 space-y-2"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                setPasswordMessage('');
+                if (newPassword.length < 8) {
+                  setPasswordMessage('Use at least 8 characters.');
+                  return;
+                }
+                if (newPassword !== confirmPassword) {
+                  setPasswordMessage('Passwords do not match.');
+                  return;
+                }
+                setSavingPassword(true);
+                try {
+                  await updatePassword(newPassword);
+                  setNewPassword('');
+                  setConfirmPassword('');
+                  setPasswordMessage('Password updated successfully.');
+                } catch (error) {
+                  setPasswordMessage((error as Error).message || 'Unable to update password.');
+                } finally {
+                  setSavingPassword(false);
+                }
+              }}
+            >
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                aria-label="New password"
+                placeholder="New password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                className="w-full rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-white placeholder:text-slate-400"
+              />
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                aria-label="Confirm new password"
+                placeholder="Confirm new password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                className="w-full rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5 text-white placeholder:text-slate-400"
+              />
+              <button type="submit" disabled={savingPassword} className="rounded-md bg-teal-700 px-3 py-1.5 font-semibold text-white disabled:opacity-50">
+                {savingPassword ? 'Updating…' : 'Update password'}
+              </button>
+              {passwordMessage && <p role="status" className="text-[11px] text-slate-300">{passwordMessage}</p>}
+            </form>
+          </details>
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-medium text-white truncate">
