@@ -26,6 +26,7 @@ on:
       - test/sales-return-concurrency-drawer
       - test/pos-checkout-mpesa-credit
       - test/pos-checkout-failure-atomicity
+      - test/mpesa-failure-callback-security
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'

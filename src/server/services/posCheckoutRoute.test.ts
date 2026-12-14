@@ -328,3 +328,135 @@ test('manual M-Pesa reference is rejected so an unconfirmed payment cannot creat
   assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
   assert.equal(afterSales.rows[0].count, beforeSales.rows[0].count);
 });
+
+
+// M-Pesa failure and callback-integrity regression coverage. These tests use
+// synthetic Daraja callback payloads and the isolated PostgreSQL test database.
+async function createMpesaIntent(checkoutId: string, token: string) {
+  const checkoutPayload = {
+    branchId,
+    items: [{ productId, unitId, quantity: '1' }],
+    payments: [{ method: 'cash', amount: '25.00' }, { method: 'mpesa', amount: '75.00' }],
+  };
+  await pool.query(
+    `INSERT INTO mpesa_payment_intents
+      (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id,
+       checkout_payload, callback_token_hash, status)
+     VALUES ($1,$2,$3,'254712345678','75.00',$4,$5,$6,$7,'pending')`,
+    [tenantId, branchId, ownerDbId, 'HIMS-' + checkoutId, checkoutId, JSON.stringify(checkoutPayload), createHash('sha256').update(token).digest('hex')],
+  );
+}
+
+function mpesaCallback(checkoutId: string, resultCode: number, amount = 75, phone = 254712345678, receipt = 'QAB123TEST') {
+  const metadata = resultCode === 0 ? [
+    { Name: 'Amount', Value: amount },
+    { Name: 'MpesaReceiptNumber', Value: receipt },
+    { Name: 'TransactionDate', Value: 20261214181000 },
+    { Name: 'PhoneNumber', Value: phone },
+  ] : undefined;
+  return { Body: { stkCallback: {
+    MerchantRequestID: 'merchant-' + checkoutId,
+    CheckoutRequestID: checkoutId,
+    ResultCode: resultCode,
+    ResultDesc: resultCode === 0 ? 'The service request is processed successfully.' : 'The request was cancelled or failed.',
+    ...(metadata ? { CallbackMetadata: { Item: metadata } } : {}),
+  } } };
+}
+
+async function postMpesaCallback(checkoutId: string, token: string, payload: unknown) {
+  return fetch(`${baseUrl}/mpesa/callback?token=${token}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+test('failed or cancelled M-Pesa callback cannot finalize a sale or change stock and drawer', async () => {
+  const checkoutId = 'ws_CO_POS_FAILED_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+
+  const callback = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 1032));
+  assert.equal(callback.status, 200);
+  const intent = await pool.query('SELECT status, result_code, callback_payload FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].status, 'failed');
+  assert.equal(Number(intent.rows[0].result_code), 1032);
+  assert.ok(intent.rows[0].callback_payload);
+
+  const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  assert.equal(complete.status, 409);
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2', [tenantId, 'mpesa:' + checkoutId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.tenant_id = $1 AND s.idempotency_key = $2 AND p.method = 'mpesa'", [tenantId, 'mpesa:' + checkoutId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
+  assert.equal(sales.rows[0].count, 0);
+  assert.equal(payments.rows[0].count, 0);
+});
+
+test('a later conflicting failure callback cannot overwrite the first successful callback', async () => {
+  const checkoutId = 'ws_CO_POS_CALLBACK_ORDER_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+
+  const success = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 0, 75, 254712345678, 'QABORDER01'));
+  assert.equal(success.status, 200);
+  const conflictingFailure = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 1032));
+  assert.equal(conflictingFailure.status, 200);
+
+  const intent = await pool.query('SELECT status, result_code, mpesa_receipt_number FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].status, 'callback_received');
+  assert.equal(Number(intent.rows[0].result_code), 0);
+  assert.equal(intent.rows[0].mpesa_receipt_number, 'QABORDER01');
+});
+
+test('M-Pesa finalization rejects callback amount and phone mismatches without posting a sale', async () => {
+  const cases = [
+    { id: 'ws_CO_POS_BAD_AMOUNT_001', amount: 74, phone: 254712345678, receipt: 'QABAMOUNT01' },
+    { id: 'ws_CO_POS_BAD_PHONE_001', amount: 75, phone: 254711111111, receipt: 'QABPHONE001' },
+  ];
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+
+  for (const entry of cases) {
+    const token = randomBytes(32).toString('hex');
+    await createMpesaIntent(entry.id, token);
+    const callback = await postMpesaCallback(entry.id, token, mpesaCallback(entry.id, 0, entry.amount, entry.phone, entry.receipt));
+    assert.equal(callback.status, 200);
+    // Simulate the separately authenticated successful STK Query result.
+    await pool.query("UPDATE mpesa_payment_intents SET status = 'succeeded', result_code = 0 WHERE checkout_request_id = $1", [entry.id]);
+    const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+      method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: entry.id }),
+    });
+    assert.equal(complete.status, 409);
+    const intent = await pool.query('SELECT sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1', [entry.id]);
+    assert.equal(intent.rows[0].sale_id, null);
+  }
+
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const sales = await pool.query("SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key IN ('mpesa:ws_CO_POS_BAD_AMOUNT_001','mpesa:ws_CO_POS_BAD_PHONE_001')", [tenantId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.tenant_id = $1 AND s.idempotency_key IN ('mpesa:ws_CO_POS_BAD_AMOUNT_001','mpesa:ws_CO_POS_BAD_PHONE_001') AND p.method = 'mpesa'", [tenantId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
+  assert.equal(sales.rows[0].count, 0);
+  assert.equal(payments.rows[0].count, 0);
+});
+
+test('M-Pesa callback rejects malformed token and checkout request identifier', async () => {
+  const malformed = await fetch(`${baseUrl}/mpesa/callback?token=not-a-token`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ Body: { stkCallback: { CheckoutRequestID: 'ws_CO_BAD', ResultCode: 0 } } }),
+  });
+  assert.equal(malformed.status, 403);
+  const missingId = await fetch(`${baseUrl}/mpesa/callback?token=${callbackToken}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ Body: { stkCallback: { ResultCode: 0 } } }),
+  });
+  assert.equal(missingId.status, 403);
+});
