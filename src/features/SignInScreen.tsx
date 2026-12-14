@@ -8,6 +8,19 @@ export function SignInScreen() {
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const handlePasswordReset = async () => {
+    if (!email.trim()) return;
+    setSubmitting(true);
+    try {
+      await sendPasswordReset(email);
+      setResetRequested(true);
+    } catch (error) {
+      window.alert((error as Error).message || 'Unable to send password reset email.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
