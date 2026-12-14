@@ -469,11 +469,13 @@ export const supplierPayments = pgTable(
     method: text('method').notNull(),
     reference: text('reference'),
     notes: text('notes'),
+    idempotencyKey: text('idempotency_key'),
     paidBy: integer('paid_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     index('supplier_payments_tenant_idx').on(table.tenantId, table.supplierId),
+    uniqueIndex('supplier_payments_tenant_idempotency_idx').on(table.tenantId, table.idempotencyKey),
   ]
 );
 
