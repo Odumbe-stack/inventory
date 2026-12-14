@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, PackageCheck, CreditCard, Trash2, Pencil, Search, AlertTriangle, X, ShoppingBag } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
@@ -85,6 +85,7 @@ export function PurchasingView() {
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState('bank_transfer');
   const [payRef, setPayRef] = useState('');
+  const supplierPaymentIdempotencyKey = useRef<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -585,6 +586,7 @@ export function PurchasingView() {
     e.preventDefault();
     if (!payTargetPo) return;
     try {
+      supplierPaymentIdempotencyKey.current ??= crypto.randomUUID();
       await apiFetch('/supplier-payments', {
         method: 'POST',
         body: JSON.stringify({
@@ -593,8 +595,10 @@ export function PurchasingView() {
           amount: payAmount,
           method: payMethod,
           reference: payRef,
+          idempotencyKey: supplierPaymentIdempotencyKey.current,
         }),
       });
+      supplierPaymentIdempotencyKey.current = null;
       showToast('Supplier payment recorded.');
       setPayTargetPo(null);
       setPayAmount('');
@@ -792,6 +796,7 @@ export function PurchasingView() {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  supplierPaymentIdempotencyKey.current = null;
                                   setPayTargetPo(po);
                                   setPayAmount(String(unpaid.toFixed(2)));
                                 }}
@@ -1491,7 +1496,10 @@ export function PurchasingView() {
       {/* Supplier Payment Modal */}
       <Modal
         open={Boolean(payTargetPo)}
-        onClose={() => setPayTargetPo(null)}
+        onClose={() => {
+          supplierPaymentIdempotencyKey.current = null;
+          setPayTargetPo(null);
+        }}
         title={`Pay Supplier — ${payTargetPo?.poNumber}`}
       >
         <form onSubmit={handleSupplierPayment} className="space-y-4">
@@ -1535,7 +1543,10 @@ export function PurchasingView() {
             <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setPayTargetPo(null)}
+              onClick={() => {
+                supplierPaymentIdempotencyKey.current = null;
+                setPayTargetPo(null);
+              }}
               className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg"
             >
               Cancel
