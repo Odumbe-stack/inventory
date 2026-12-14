@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Router } from 'express';
-import { and, desc, eq, getTableColumns, getTableName, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -194,13 +194,22 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     // Pending POs
     const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId));
-    const openPOs = pos.filter((po) => (!branchId || po.branchId === branchId) && (po.status === 'open' || po.status === 'partial'));
+    const openPOs = pos.filter((po) => (branchId ? po.branchId === branchId : canAccessBranch(req, po.branchId)) && (po.status === 'open' || po.status === 'partial'));
 
     // Recent audit activity
     const recentActivity = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.tenantId, tenantId))
+      .where(and(
+        eq(auditLogs.tenantId, tenantId),
+        ...(branchId
+          ? [or(eq(auditLogs.branchId, branchId), isNull(auditLogs.branchId))!]
+          : req.branchAccessAll
+            ? []
+            : [req.branchIds?.length
+                ? or(inArray(auditLogs.branchId, req.branchIds), isNull(auditLogs.branchId))!
+                : isNull(auditLogs.branchId)])
+      ))
       .orderBy(desc(auditLogs.createdAt))
       .limit(10);
 
