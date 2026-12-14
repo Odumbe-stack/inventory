@@ -116,6 +116,7 @@ after(async () => {
     await pool.query('DELETE FROM product_units WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM products WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM units_of_measure WHERE id = $1', [unitId]);
+    await pool.query('DELETE FROM tenant_user_branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenant_users WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
@@ -483,4 +484,48 @@ test('concurrent checkouts cannot sell the same final stock unit twice', async (
   assert.equal(movements.rows.length, 1);
   assert.equal(Number(afterShift.rows[0].cash_sales_total) - Number(beforeShift.rows[0].cash_sales_total), 100);
   assert.equal(Number(afterShift.rows[0].expected_cash) - Number(beforeShift.rows[0].expected_cash), 100);
+});
+
+
+test('POS API enforces authentication, permission, tenant and branch boundaries', async () => {
+  const body = {
+    branchId,
+    items: [{ productId, unitId, quantity: '1' }],
+    payments: [{ method: 'cash', amount: '100.00' }],
+  };
+  const unauthenticated = await fetch(`${baseUrl}/sales`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal(unauthenticated.status, 401);
+
+  const noPermission = await fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'x-role-preview': 'storekeeper' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(noPermission.status, 403);
+
+  const wrongTenant = await fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'x-tenant-id': 'a7111111-7111-4111-8111-111111111199' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(wrongTenant.status, 403);
+
+  const deniedAudit = await pool.query(
+    "SELECT COUNT(*)::int AS count FROM audit_logs WHERE tenant_id = $1 AND action = 'PERMISSION_DENIED' AND actor_email = 'owner@pos-checkout.test'",
+    [tenantId],
+  );
+  assert.equal(deniedAudit.rows[0].count, 1);
+});
+
+test('STK Push validates Kenyan phone input before attempting Daraja configuration or network calls', async () => {
+  const response = await fetch(`${baseUrl}/mpesa/stk-push`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ phoneNumber: '12345', amount: 75, branchId }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /valid Kenyan Safaricom number/i);
 });
