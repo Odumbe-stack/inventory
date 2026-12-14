@@ -20,6 +20,9 @@ const productId = 'd7111111-7111-4111-8111-111111111111';
 const customerId = 'e7111111-7111-4111-8111-111111111111';
 const shiftId = 'f7111111-7111-4111-8111-111111111111';
 const ownerUid = 'a8111111-8111-4111-8111-111111111111';
+const noPosUid = 'a8111111-8111-4111-8111-111111111112';
+const branchStaffUid = 'a8111111-8111-4111-8111-111111111113';
+const otherBranchId = 'b7111111-7111-4111-8111-111111111112';
 const checkoutRequestId = 'ws_CO_POS_CHECKOUT_TEST_001';
 const callbackToken = randomBytes(32).toString('hex');
 
@@ -35,10 +38,17 @@ before(async () => {
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
     if (url.hostname === 'pos-checkout-test.supabase.co' && url.pathname.endsWith('/auth/v1/user')) {
+      const authHeaders = new Headers(init?.headers);
+      const bearer = authHeaders.get('authorization')?.replace(/^Bearer\\s+/i, '') || '';
+      const identities: Record<string, { id: string; email: string; name: string }> = {
+        'pos-checkout-no-permission-token': { id: noPosUid, email: 'staff-no-pos@pos-checkout.test', name: 'Staff Without POS Permission' },
+        'pos-checkout-branch-token': { id: branchStaffUid, email: 'staff-branch@pos-checkout.test', name: 'Branch-Limited Staff' },
+      };
+      const identity = identities[bearer] || { id: ownerUid, email: 'owner@pos-checkout.test', name: 'POS Checkout Test Owner' };
       return new Response(JSON.stringify({
-        id: ownerUid,
-        email: 'owner@pos-checkout.test',
-        user_metadata: { full_name: 'POS Checkout Test Owner' },
+        id: identity.id,
+        email: identity.email,
+        user_metadata: { full_name: identity.name },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return originalFetch(input, init);
@@ -62,6 +72,30 @@ before(async () => {
   await pool.query(
     "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, status) VALUES ($1, $2, 'owner@pos-checkout.test', 'POS Checkout Test Owner', 'owner', '[]'::jsonb, 'active')",
     [tenantId, ownerDbId],
+  );
+  await pool.query(
+    "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'POS Checkout Restricted Branch', 'PCT2')",
+    [otherBranchId, tenantId],
+  );
+  const noPosUser = await pool.query(
+    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission') RETURNING id",
+    [noPosUid],
+  );
+  const noPosMembership = await pool.query(
+    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission', 'cashier', '[\\"sales:view\\"]'::jsonb, true, true, 'active') RETURNING id",
+    [tenantId, noPosUser.rows[0].id],
+  );
+  const branchUser = await pool.query(
+    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff') RETURNING id",
+    [branchStaffUid],
+  );
+  const branchMembership = await pool.query(
+    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff', 'cashier', '[\\"pos:sell\\",\\"sales:view\\"]'::jsonb, true, true, 'active') RETURNING id",
+    [tenantId, branchUser.rows[0].id],
+  );
+  await pool.query(
+    "INSERT INTO tenant_user_branches (tenant_id, tenant_user_id, branch_id) VALUES ($1, $2, $3)",
+    [tenantId, branchMembership.rows[0].id, otherBranchId],
   );
   await pool.query(
     "INSERT INTO units_of_measure (id, tenant_id, code, name, precision) VALUES ($1, $2, 'EA', 'Each', 0)",
@@ -116,10 +150,11 @@ after(async () => {
     await pool.query('DELETE FROM product_units WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM products WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM units_of_measure WHERE id = $1', [unitId]);
+    await pool.query('DELETE FROM tenant_user_branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenant_users WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
-    await pool.query('DELETE FROM users WHERE uid = $1', [ownerUid]);
+    await pool.query('DELETE FROM users WHERE uid = ANY($1::text[])', [[ownerUid, noPosUid, branchStaffUid]]);
     await pool.end();
   }
   if (originalFetch) globalThis.fetch = originalFetch;
@@ -483,4 +518,57 @@ test('concurrent checkouts cannot sell the same final stock unit twice', async (
   assert.equal(movements.rows.length, 1);
   assert.equal(Number(afterShift.rows[0].cash_sales_total) - Number(beforeShift.rows[0].cash_sales_total), 100);
   assert.equal(Number(afterShift.rows[0].expected_cash) - Number(beforeShift.rows[0].expected_cash), 100);
+});
+
+
+test('POS API enforces authentication, permission, tenant and branch boundaries', async () => {
+  const body = {
+    branchId,
+    items: [{ productId, unitId, quantity: '1' }],
+    payments: [{ method: 'cash', amount: '100.00' }],
+  };
+  const unauthenticated = await fetch(`${baseUrl}/sales`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  assert.equal(unauthenticated.status, 401);
+
+  const noPermission = await fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...authHeaders, authorization: 'Bearer pos-checkout-no-permission-token' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(noPermission.status, 403);
+
+  const branchLimitedHeaders = {
+    ...authHeaders,
+    authorization: 'Bearer pos-checkout-branch-token',
+  };
+  const wrongBranch = await fetch(`${baseUrl}/sales`, {
+    method: 'POST', headers: branchLimitedHeaders, body: JSON.stringify(body),
+  });
+  assert.equal(wrongBranch.status, 403);
+
+  const wrongTenant = await fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...branchLimitedHeaders, 'x-tenant-id': 'a7111111-7111-4111-8111-111111111199' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(wrongTenant.status, 403);
+
+  const deniedAudit = await pool.query(
+    "SELECT COUNT(*)::int AS count FROM audit_logs WHERE tenant_id = $1 AND action = 'PERMISSION_DENIED' AND actor_email = 'staff-no-pos@pos-checkout.test'",
+    [tenantId],
+  );
+  assert.equal(deniedAudit.rows[0].count, 1);
+});
+
+test('STK Push validates Kenyan phone input before attempting Daraja configuration or network calls', async () => {
+  const response = await fetch(`${baseUrl}/mpesa/stk-push`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ phoneNumber: '12345', amount: 75, branchId }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /valid Kenyan Safaricom number/i);
 });
