@@ -881,6 +881,8 @@ CREATE INDEX IF NOT EXISTS "payments_tenant_created_idx" ON "payments" USING btr
 
 CREATE INDEX IF NOT EXISTS "payments_sale_idx" ON "payments" USING btree ("sale_id");
 
+CREATE UNIQUE INDEX IF NOT EXISTS "payments_mpesa_provider_reference_unique_idx" ON "payments" USING btree ("tenant_id","provider_reference") WHERE "method" = 'mpesa' AND "provider_reference" IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS "product_images_tenant_idx" ON "product_images" USING btree ("tenant_id");
 
 CREATE UNIQUE INDEX IF NOT EXISTS "product_units_product_unit_idx" ON "product_units" USING btree ("product_id","unit_id");
