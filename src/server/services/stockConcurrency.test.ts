@@ -171,3 +171,78 @@ test('concurrent drawer paid-outs cannot spend the same cash twice', { skip: !co
     await pool.end();
   }
 });
+
+
+test('a Safaricom receipt can only be credited once per tenant', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 4 });
+  const table = `mpesa_receipt_unique_${randomUUID().replaceAll('-', '')}`;
+
+  try {
+    await pool.query(`CREATE TABLE "${table}" (
+      id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      tenant_id text NOT NULL,
+      method text NOT NULL,
+      provider_reference text
+    )`);
+    await pool.query(`CREATE UNIQUE INDEX ON "${table}" (tenant_id, provider_reference)
+      WHERE method = 'mpesa' AND provider_reference IS NOT NULL`);
+
+    const recordReceipt = async (tenantId: string) => {
+      try {
+        await pool.query(
+          `INSERT INTO "${table}" (tenant_id, method, provider_reference)
+           VALUES ($1, 'mpesa', 'QAB123RECEIPT')`,
+          [tenantId],
+        );
+        return true;
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') return false;
+        throw error;
+      }
+    };
+
+    const outcomes = await Promise.all([recordReceipt('tenant-a'), recordReceipt('tenant-a')]);
+    assert.equal(outcomes.filter(Boolean).length, 1);
+    assert.equal(await recordReceipt('tenant-b'), true);
+    const count = await pool.query(`SELECT COUNT(*)::int AS count FROM "${table}"`);
+    assert.equal(count.rows[0].count, 2);
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+    await pool.end();
+  }
+});
+
+test('an STK query failure cannot overwrite a successful callback result', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 2 });
+  const table = `mpesa_callback_state_${randomUUID().replaceAll('-', '')}`;
+
+  try {
+    await pool.query(`CREATE TABLE "${table}" (
+      id integer PRIMARY KEY,
+      status text NOT NULL,
+      result_code integer,
+      callback_payload jsonb
+    )`);
+    await pool.query(`INSERT INTO "${table}" VALUES (1, 'callback_received', 0, '{"Body":{"stkCallback":{"ResultCode":0}}}')`);
+
+    await pool.query(
+      `UPDATE "${table}"
+       SET result_code = CASE WHEN status = 'callback_received' THEN result_code ELSE $1 END,
+           status = CASE
+             WHEN status = 'callback_received' AND $1 = 0 THEN 'succeeded'
+             WHEN status = 'callback_received' THEN 'callback_received'
+             WHEN $1 = 0 THEN 'succeeded'
+             ELSE 'failed'
+           END
+       WHERE id = 1 AND status IN ('pending','callback_received')`,
+      [1032],
+    );
+
+    const result = await pool.query(`SELECT status, result_code FROM "${table}" WHERE id = 1`);
+    assert.equal(result.rows[0].status, 'callback_received');
+    assert.equal(result.rows[0].result_code, 0);
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+    await pool.end();
+  }
+});
