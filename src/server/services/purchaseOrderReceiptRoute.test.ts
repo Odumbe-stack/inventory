@@ -91,6 +91,7 @@ after(async () => {
     await pool.query('DELETE FROM audit_logs WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM goods_receipt_items WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM goods_receipts WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM supplier_payments WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM purchase_order_items WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM stock_movements WHERE tenant_id = $1', [tenantId]);
@@ -221,5 +222,94 @@ test('goods-receipt audit failure rolls back GRN, PO quantities, stock and stock
   } finally {
     await pool.query('DROP TRIGGER IF EXISTS reject_goods_receipt_audit_trigger ON audit_logs');
     await pool.query('DROP FUNCTION IF EXISTS reject_goods_receipt_audit()');
+  }
+});
+
+
+test('direct purchase posts stock, GRN, supplier payment and cost update atomically', async () => {
+  const beforeBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const response = await fetch(`${baseUrl}/purchases`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      branchId,
+      supplierId,
+      invoiceNumber: 'DIRECT-INV-001',
+      paymentStatus: 'partial',
+      paidAmount: '40.00',
+      paymentMethod: 'cash',
+      paymentReference: 'CASH-DIRECT-001',
+      updateProductCost: true,
+      items: [{ productId, unitId, quantity: '5', unitCost: '20.00' }],
+    }),
+  });
+  assert.equal(response.status, 201);
+  const body = await response.json() as { data: { purchase: { id: string; status: string; totalAmount: string; receivedAmount: string; paidAmount: string }; receipt: { id: string } } };
+  assert.equal(body.data.purchase.status, 'received');
+  assert.equal(Number(body.data.purchase.totalAmount), 100);
+  assert.equal(Number(body.data.purchase.receivedAmount), 100);
+  assert.equal(Number(body.data.purchase.paidAmount), 40);
+
+  const balance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  assert.equal(Number(balance.rows[0].quantity) - Number(beforeBalance.rows[0].quantity), 5);
+  const supplierPayment = await pool.query('SELECT amount, method, reference, purchase_order_id FROM supplier_payments WHERE tenant_id = $1 AND purchase_order_id = $2', [tenantId, body.data.purchase.id]);
+  assert.equal(supplierPayment.rows.length, 1);
+  assert.equal(Number(supplierPayment.rows[0].amount), 40);
+  assert.equal(supplierPayment.rows[0].method, 'cash');
+  assert.equal(supplierPayment.rows[0].reference, 'CASH-DIRECT-001');
+
+  const cost = await pool.query('SELECT purchase_cost FROM products WHERE id = $1', [productId]);
+  assert.equal(Number(cost.rows[0].purchase_cost), 20);
+  const receiptItems = await pool.query('SELECT accepted_qty FROM goods_receipt_items WHERE goods_receipt_id = $1', [body.data.receipt.id]);
+  assert.equal(receiptItems.rows.length, 1);
+  assert.equal(Number(receiptItems.rows[0].accepted_qty), 5);
+});
+
+test('invalid direct-purchase partial payment is rejected without creating purchase or stock', async () => {
+  const beforeBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const beforePurchases = await pool.query('SELECT COUNT(*)::int AS count FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
+  const response = await fetch(`${baseUrl}/purchases`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({
+      branchId, supplierId, paymentStatus: 'partial', paidAmount: '999.00',
+      items: [{ productId, unitId, quantity: '2', unitCost: '20.00' }],
+    }),
+  });
+  assert.equal(response.status, 422);
+  const afterBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const afterPurchases = await pool.query('SELECT COUNT(*)::int AS count FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
+  assert.deepEqual(afterBalance.rows, beforeBalance.rows);
+  assert.equal(afterPurchases.rows[0].count, beforePurchases.rows[0].count);
+});
+
+test('direct-purchase audit failure rolls back purchase, GRN, supplier payment and stock', async () => {
+  const beforeBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const beforePurchases = await pool.query('SELECT COUNT(*)::int AS count FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
+  const beforeReceipts = await pool.query('SELECT COUNT(*)::int AS count FROM goods_receipts WHERE tenant_id = $1', [tenantId]);
+  const beforePayments = await pool.query('SELECT COUNT(*)::int AS count FROM supplier_payments WHERE tenant_id = $1', [tenantId]);
+  await pool.query("CREATE OR REPLACE FUNCTION reject_direct_purchase_audit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.action = ''DIRECT_PURCHASE_RECORDED'' THEN RAISE EXCEPTION ''intentional direct purchase audit failure''; END IF; RETURN NEW; END;'");
+  await pool.query('CREATE TRIGGER reject_direct_purchase_audit_trigger BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION reject_direct_purchase_audit()');
+  try {
+    const response = await fetch(`${baseUrl}/purchases`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        branchId, supplierId, paymentStatus: 'paid', paymentMethod: 'bank_transfer',
+        items: [{ productId, unitId, quantity: '2', unitCost: '20.00' }],
+      }),
+    });
+    assert.equal(response.status, 500);
+    const afterBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+    const afterPurchases = await pool.query('SELECT COUNT(*)::int AS count FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
+    const afterReceipts = await pool.query('SELECT COUNT(*)::int AS count FROM goods_receipts WHERE tenant_id = $1', [tenantId]);
+    const afterPayments = await pool.query('SELECT COUNT(*)::int AS count FROM supplier_payments WHERE tenant_id = $1', [tenantId]);
+    assert.deepEqual(afterBalance.rows, beforeBalance.rows);
+    assert.equal(afterPurchases.rows[0].count, beforePurchases.rows[0].count);
+    assert.equal(afterReceipts.rows[0].count, beforeReceipts.rows[0].count);
+    assert.equal(afterPayments.rows[0].count, beforePayments.rows[0].count);
+  } finally {
+    await pool.query('DROP TRIGGER IF EXISTS reject_direct_purchase_audit_trigger ON audit_logs');
+    await pool.query('DROP FUNCTION IF EXISTS reject_direct_purchase_audit()');
   }
 });
