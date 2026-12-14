@@ -2627,10 +2627,10 @@ export function SalesAndReturnsView({
               <label className="mb-1 block text-xs font-medium text-slate-700">Payment method</label>
               <select value={salePaymentMethod} onChange={(e) => setSalePaymentMethod(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs">
                 <option value="cash">Cash</option>
-                <option value="mpesa">M-Pesa</option>
                 <option value="card">Card</option>
                 <option value="bank_transfer">Bank Transfer</option>
               </select>
+              <p className="mt-1 text-[11px] text-slate-500">For M-Pesa, use the verified STK Push or incoming Paybill receipt workflow.</p>
             </div>
             {salePaymentMethod === 'bank_transfer' && (
               <div>
