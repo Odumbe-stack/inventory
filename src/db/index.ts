@@ -196,13 +196,17 @@ export async function ensureSchemaUpgrades(): Promise<void> {
   if (!global._schemaUpgradesPromise) {
     global._schemaUpgradesPromise = (async () => {
       const pool = createPool();
-      await pool.query(
+      const client = await pool.connect();
+      const schemaUpgradeLock = 731946205;
+      try {
+        await client.query('SELECT pg_advisory_lock($1)', [schemaUpgradeLock]);
+        await client.query(
         'ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "allow_decimal_quantity" boolean DEFAULT true NOT NULL;'
       );
       // Multi-branch staff access. Existing staff inherit their default branch
       // (or the tenant's first active branch) exactly once; owners/managers
       // remain tenant-wide and do not need explicit assignments.
-      await pool.query(`
+      await client.query(`
         ALTER TABLE tenant_users
           ADD COLUMN IF NOT EXISTS branch_assignments_initialized boolean NOT NULL DEFAULT false;
         ALTER TABLE tenant_users
@@ -293,7 +297,7 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         WHERE permissions_initialized = false;
 
       `);
-      await pool.query(`
+      await client.query(`
         CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
           tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
@@ -366,6 +370,13 @@ export async function ensureSchemaUpgrades(): Promise<void> {
         CREATE INDEX IF NOT EXISTS mpesa_incoming_account_reference_idx ON mpesa_incoming_transactions(tenant_id, account_reference);
       `);
       global._schemaUpgradesDone = true;
+      } finally {
+        try {
+          await client.query('SELECT pg_advisory_unlock($1)', [schemaUpgradeLock]);
+        } finally {
+          client.release();
+        }
+      }
     })().catch((err) => {
       global._schemaUpgradesPromise = undefined;
       throw err;
