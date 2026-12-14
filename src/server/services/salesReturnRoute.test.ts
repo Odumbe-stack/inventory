@@ -111,7 +111,7 @@ before(async () => {
     [customerId, creditSaleId],
   );
   await pool.query(
-    "INSERT INTO cashier_shifts (id, tenant_id, branch_id, cashier_user_id, status, opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash) VALUES ($1, $2, $3, $4, 'open', '100.00', '200.00', '10.00', '20.00', '270.00')",
+    "INSERT INTO cashier_shifts (id, tenant_id, branch_id, cashier_user_id, status, opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash) VALUES ($1, $2, $3, $4, 'closed', '100.00', '200.00', '10.00', '20.00', '270.00')",
     [refundShiftId, tenantId, branchId, ownerDbId],
   );
   await pool.query(
@@ -304,6 +304,7 @@ test('concurrent attempts to return the same remaining quantity serialize and on
 });
 
 test('cash refund reconciles shift totals and expected drawer cash exactly', async () => {
+  await pool.query("UPDATE cashier_shifts SET status = 'open' WHERE id = $1", [refundShiftId]);
   const response = await processReturn(drawerSaleId, [{ saleItemId: drawerItemId, quantity: '1', condition: 'sellable' }], 'cash');
   assert.equal(response.status, 201);
   const shift = await pool.query('SELECT opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash FROM cashier_shifts WHERE id = $1', [refundShiftId]);
