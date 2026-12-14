@@ -1023,6 +1023,92 @@ posAndSalesRouter.post(
   }
 );
 
+// POST /api/v1/sales/:id/payments - Record a partial or full invoice payment from All Sales.
+posAndSalesRouter.post(
+  '/sales/:id/payments',
+  requireAuth,
+  requireTenantContext,
+  requirePermission('pos:sell'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const saleId = req.params.id;
+      if (!UUID_REGEX.test(saleId)) return res.status(400).json({ error: 'Invalid sale ID.' });
+      const { amount, method = 'cash', providerReference } = req.body;
+      const amountCents = toCents(amount);
+      if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return res.status(400).json({ error: 'Enter a valid payment amount greater than zero.' });
+      if (!['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) return res.status(400).json({ error: 'Select a valid payment method.' });
+      if (providerReference !== undefined && providerReference !== null && typeof providerReference !== 'string') return res.status(400).json({ error: 'Payment reference must be text.' });
+      const cleanReference = typeof providerReference === 'string' ? providerReference.trim() || null : null;
+      if (method === 'mpesa' && !cleanReference) return res.status(400).json({ error: 'Enter the M-Pesa transaction code.' });
+
+      const result = await db.transaction(async (tx) => {
+        const [sale] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId))).for('update');
+        if (!sale || !canAccessBranch(req, sale.branchId)) throw new Error('SALE_NOT_FOUND');
+        if (sale.status !== 'completed') throw new Error('SALE_NOT_PAYABLE');
+        const outstandingCents = Math.max(0, toCents(sale.balanceDue));
+        if (outstandingCents <= 0) throw new Error('SALE_ALREADY_PAID');
+        if (amountCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_BALANCE');
+
+        if (cleanReference) {
+          const [existing] = await tx.select().from(payments).where(and(eq(payments.tenantId, tenantId), eq(payments.providerReference, cleanReference), eq(payments.method, method)));
+          if (existing) {
+            if (existing.saleId === sale.id && toCents(existing.amount) === amountCents && existing.paymentType === 'sale_payment') {
+              return { payment: existing, sale, duplicate: true };
+            }
+            throw new Error('PAYMENT_REFERENCE_ALREADY_USED');
+          }
+        }
+
+        // Cash collected at the counter must be reflected in the active cashier's drawer.
+        if (method === 'cash') {
+          const [shift] = await tx.select().from(cashierShifts).where(and(
+            eq(cashierShifts.tenantId, tenantId),
+            eq(cashierShifts.branchId, sale.branchId),
+            eq(cashierShifts.cashierUserId, req.dbUser!.id),
+            eq(cashierShifts.status, 'open'),
+          )).orderBy(desc(cashierShifts.openedAt)).limit(1).for('update');
+          if (!shift) throw new Error('NO_OPEN_SHIFT');
+          const nextCashSalesCents = toCents(shift.cashSalesTotal) + amountCents;
+          const nextExpectedCents = toCents(shift.openingFloat) + nextCashSalesCents - toCents(shift.cashRefundsTotal) - toCents(shift.paidOutsTotal);
+          if (!Number.isSafeInteger(nextExpectedCents) || nextExpectedCents < 0) throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+          const nextVariance = shift.countedCash !== null ? fromCents(toCents(shift.countedCash) - nextExpectedCents) : shift.variance;
+          await tx.update(cashierShifts).set({ cashSalesTotal: fromCents(nextCashSalesCents), expectedCash: fromCents(nextExpectedCents), variance: nextVariance }).where(eq(cashierShifts.id, shift.id));
+        }
+
+        const [payment] = await tx.insert(payments).values({
+          tenantId, saleId: sale.id, customerId: sale.customerId, method,
+          amount: fromCents(amountCents), status: 'settled', paymentType: 'sale_payment',
+          providerReference: cleanReference, createdBy: req.dbUser!.id,
+        }).returning();
+        const [updatedSale] = await tx.update(sales).set({
+          paidTotal: fromCents(toCents(sale.paidTotal) + amountCents),
+          balanceDue: fromCents(outstandingCents - amountCents),
+        }).where(and(eq(sales.id, sale.id), eq(sales.tenantId, tenantId))).returning();
+        await tx.insert(auditLogs).values({
+          tenantId, branchId: sale.branchId, actorUserId: req.dbUser!.id, actorEmail: req.dbUser!.email,
+          action: 'SALE_PAYMENT_ADDED', entityType: 'sale', entityId: sale.id,
+          summary: { receiptNumber: sale.receiptNumber, amount: fromCents(amountCents), method, providerReference: cleanReference, paidTotalAfter: updatedSale.paidTotal, balanceDueAfter: updatedSale.balanceDue },
+        });
+        return { payment, sale: updatedSale, duplicate: false };
+      });
+      return res.status(result.duplicate ? 200 : 201).json({ data: result.payment, sale: result.sale, deduplicated: result.duplicate });
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'SALE_NOT_FOUND') return res.status(404).json({ error: 'Sale not found.' });
+      if (message === 'SALE_NOT_PAYABLE') return res.status(422).json({ error: 'Only completed sales can receive additional payments.' });
+      if (message === 'SALE_ALREADY_PAID') return res.status(422).json({ error: 'This invoice is already fully paid.' });
+      if (message === 'PAYMENT_EXCEEDS_BALANCE') return res.status(422).json({ error: 'Payment cannot exceed the invoice outstanding balance.' });
+      if (message === 'PAYMENT_REFERENCE_ALREADY_USED') return res.status(409).json({ error: 'This payment reference has already been used.' });
+      if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open your cash register for this branch before recording a cash payment.' });
+      if (message === 'SHIFT_DRAWER_TOTALS_INVALID') return res.status(409).json({ error: 'The active cash drawer totals are invalid. Contact your supervisor.' });
+      const dbError = err as { code?: string } | null;
+      if (dbError?.code === '23505') return res.status(409).json({ error: 'This payment reference has already been recorded.' });
+      console.error('Error adding sale payment:', err);
+      return res.status(500).json({ error: 'Failed to add payment to invoice.' });
+    }
+  }
+);
 // PATCH /api/v1/sales/:id - Owner-authorized sale edit with inventory, payment, shift & credit reconciliation
 posAndSalesRouter.patch(
   '/sales/:id',
