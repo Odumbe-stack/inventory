@@ -26,6 +26,7 @@ on:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
+      - 'src/server/services/salesReturnRoute.test.ts'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
 jobs:
