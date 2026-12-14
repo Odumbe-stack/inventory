@@ -8,6 +8,12 @@ on:
   pull_request:
     branches:
       - main
+    paths:
+      - 'src/server/routes/mpesa.ts'
+      - 'src/server/services/mpesaAllocation.ts'
+      - 'src/server/services/mpesaAllocation.test.ts'
+      - 'src/db/**'
+      - 'drizzle/**'
 
 jobs:
   paybill-allocation:
