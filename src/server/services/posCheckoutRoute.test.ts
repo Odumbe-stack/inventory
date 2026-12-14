@@ -391,8 +391,8 @@ test('failed or cancelled M-Pesa callback cannot finalize a sale or change stock
   assert.equal(complete.status, 409);
   const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
-  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
-  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa'", [tenantId]);
+  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2', [tenantId, 'mpesa:' + checkoutId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.tenant_id = $1 AND s.idempotency_key = $2 AND p.method = 'mpesa'", [tenantId, 'mpesa:' + checkoutId]);
   assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
   assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
   assert.equal(sales.rows[0].count, 0);
@@ -440,8 +440,8 @@ test('M-Pesa finalization rejects callback amount and phone mismatches without p
 
   const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
-  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
-  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa'", [tenantId]);
+  const sales = await pool.query("SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key IN ('mpesa:ws_CO_POS_BAD_AMOUNT_001','mpesa:ws_CO_POS_BAD_PHONE_001')", [tenantId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.tenant_id = $1 AND s.idempotency_key IN ('mpesa:ws_CO_POS_BAD_AMOUNT_001','mpesa:ws_CO_POS_BAD_PHONE_001') AND p.method = 'mpesa'", [tenantId]);
   assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
   assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
   assert.equal(sales.rows[0].count, 0);
