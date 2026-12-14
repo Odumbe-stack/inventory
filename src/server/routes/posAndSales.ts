@@ -381,13 +381,14 @@ posAndSalesRouter.post(
           throw new Error(`SHIFT_NOT_OWNER:${holder?.fullName || holder?.email || 'assigned cashier'}`);
         }
 
-        const expectedCents = Math.max(
-          0,
+        const expectedCents =
           toCents(shift.openingFloat) +
-            toCents(shift.cashSalesTotal) -
-            toCents(shift.cashRefundsTotal) -
-            toCents(shift.paidOutsTotal)
-        );
+          toCents(shift.cashSalesTotal) -
+          toCents(shift.cashRefundsTotal) -
+          toCents(shift.paidOutsTotal);
+        if (!Number.isSafeInteger(expectedCents) || expectedCents < 0) {
+          throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+        }
         const varianceCents = countedCents - expectedCents;
         const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
         const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
@@ -443,6 +444,9 @@ posAndSalesRouter.post(
       const message = (err as Error)?.message || '';
       if (message === 'SHIFT_NOT_FOUND') return res.status(404).json({ error: 'Register not found.' });
       if (message === 'SHIFT_ALREADY_CLOSED') return res.status(409).json({ error: 'Register is already closed.' });
+      if (message === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before closing it.' });
+      }
       if (message.startsWith('SHIFT_NOT_OWNER:')) {
         return res.status(403).json({ error: `Only the assigned user who opened this register (${message.slice('SHIFT_NOT_OWNER:'.length)}) can close it.` });
       }
