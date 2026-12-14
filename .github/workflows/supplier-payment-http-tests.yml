@@ -22,6 +22,7 @@ on:
       - test/supplier-payment-authenticated
       - test/inventory-adjustment-route
       - test/sales-return-route
+      - test/sales-return-concurrency-drawer
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
