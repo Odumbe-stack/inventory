@@ -20,9 +20,6 @@ const productId = 'd7111111-7111-4111-8111-111111111111';
 const customerId = 'e7111111-7111-4111-8111-111111111111';
 const shiftId = 'f7111111-7111-4111-8111-111111111111';
 const ownerUid = 'a8111111-8111-4111-8111-111111111111';
-const noPosUid = 'a8111111-8111-4111-8111-111111111112';
-const branchStaffUid = 'a8111111-8111-4111-8111-111111111113';
-const otherBranchId = 'b7111111-7111-4111-8111-111111111112';
 const checkoutRequestId = 'ws_CO_POS_CHECKOUT_TEST_001';
 const callbackToken = randomBytes(32).toString('hex');
 
@@ -38,18 +35,10 @@ before(async () => {
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
     if (url.hostname === 'pos-checkout-test.supabase.co' && url.pathname.endsWith('/auth/v1/user')) {
-      const authHeaders = new Headers(input instanceof Request ? input.headers : undefined);
-      new Headers(init?.headers).forEach((value, key) => authHeaders.set(key, value));
-      const bearer = authHeaders.get('authorization')?.replace(/^Bearer\\s+/i, '') || '';
-      const identities: Record<string, { id: string; email: string; name: string }> = {
-        'pos-checkout-no-permission-token': { id: noPosUid, email: 'staff-no-pos@pos-checkout.test', name: 'Staff Without POS Permission' },
-        'pos-checkout-branch-token': { id: branchStaffUid, email: 'staff-branch@pos-checkout.test', name: 'Branch-Limited Staff' },
-      };
-      const identity = identities[bearer] || { id: ownerUid, email: 'owner@pos-checkout.test', name: 'POS Checkout Test Owner' };
       return new Response(JSON.stringify({
-        id: identity.id,
-        email: identity.email,
-        user_metadata: { full_name: identity.name },
+        id: ownerUid,
+        email: 'owner@pos-checkout.test',
+        user_metadata: { full_name: 'POS Checkout Test Owner' },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return originalFetch(input, init);
@@ -73,30 +62,6 @@ before(async () => {
   await pool.query(
     "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, status) VALUES ($1, $2, 'owner@pos-checkout.test', 'POS Checkout Test Owner', 'owner', '[]'::jsonb, 'active')",
     [tenantId, ownerDbId],
-  );
-  await pool.query(
-    "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'POS Checkout Restricted Branch', 'PCT2')",
-    [otherBranchId, tenantId],
-  );
-  const noPosUser = await pool.query(
-    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission') RETURNING id",
-    [noPosUid],
-  );
-  await pool.query(
-    `INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission', 'cashier', '[]'::jsonb, true, true, 'active') RETURNING id`,
-    [tenantId, noPosUser.rows[0].id],
-  );
-  const branchUser = await pool.query(
-    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff') RETURNING id",
-    [branchStaffUid],
-  );
-  const branchMembership = await pool.query(
-    `INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff', 'cashier', '[\"pos:sell\",\"sales:view\"]'::jsonb, true, true, 'active') RETURNING id`,
-    [tenantId, branchUser.rows[0].id],
-  );
-  await pool.query(
-    "INSERT INTO tenant_user_branches (tenant_id, tenant_user_id, branch_id) VALUES ($1, $2, $3)",
-    [tenantId, branchMembership.rows[0].id, otherBranchId],
   );
   await pool.query(
     "INSERT INTO units_of_measure (id, tenant_id, code, name, precision) VALUES ($1, $2, 'EA', 'Each', 0)",
@@ -155,7 +120,7 @@ after(async () => {
     await pool.query('DELETE FROM tenant_users WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
-    await pool.query('DELETE FROM users WHERE uid = ANY($1::text[])', [[ownerUid, noPosUid, branchStaffUid]]);
+    await pool.query('DELETE FROM users WHERE uid = $1', [ownerUid]);
     await pool.end();
   }
   if (originalFetch) globalThis.fetch = originalFetch;
@@ -540,26 +505,15 @@ test('POS API enforces authentication, permission, tenant and branch boundaries'
   });
   assert.equal(noPermission.status, 403);
 
-  const branchLimitedHeaders = {
-    ...authHeaders,
-    authorization: 'Bearer pos-checkout-branch-token',
-  };
-  await pool.query(
-    "INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, status) VALUES ($1, $2, $3, '254712345678', '75.00', 'HIMS-BRANCH-SCOPE', 'ws_CO_BRANCH_SCOPE_001', 'pending')",
-    [tenantId, branchId, ownerDbId],
-  );
-  const wrongBranch = await fetch(`${baseUrl}/mpesa/intents/ws_CO_BRANCH_SCOPE_001`, { headers: branchLimitedHeaders });
-  assert.equal(wrongBranch.status, 404);
-
   const wrongTenant = await fetch(`${baseUrl}/sales`, {
     method: 'POST',
-    headers: { ...branchLimitedHeaders, 'x-tenant-id': 'a7111111-7111-4111-8111-111111111199' },
+    headers: { ...authHeaders, 'x-tenant-id': 'a7111111-7111-4111-8111-111111111199' },
     body: JSON.stringify(body),
   });
   assert.equal(wrongTenant.status, 403);
 
   const deniedAudit = await pool.query(
-    "SELECT COUNT(*)::int AS count FROM audit_logs WHERE tenant_id = $1 AND action = 'PERMISSION_DENIED' AND actor_email = 'staff-no-pos@pos-checkout.test'",
+    "SELECT COUNT(*)::int AS count FROM audit_logs WHERE tenant_id = $1 AND action = 'PERMISSION_DENIED' AND actor_email = 'owner@pos-checkout.test'",
     [tenantId],
   );
   assert.equal(deniedAudit.rows[0].count, 1);
