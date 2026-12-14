@@ -14,6 +14,7 @@ on:
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - 'src/server/services/salesReturnRoute.test.ts'
       - 'src/server/services/posCheckoutRoute.test.ts'
+      - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
       - 'bun.lock'
@@ -30,6 +31,7 @@ on:
       - test/pos-concurrent-checkout-stock
       - test/noncash-refund-reconciliation
       - test/pos-api-security-authorization
+      - test/purchase-order-goods-receipt
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
