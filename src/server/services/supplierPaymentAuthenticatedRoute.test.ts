@@ -216,7 +216,7 @@ test('authenticated supplier payment enforces permissions, branch scope, balance
   assert.equal(Number(concurrentPo.rows[0].paid_amount), 15);
 
   // Force audit logging to fail and prove the payment and PO update roll back.
-  await pool.query("CREATE OR REPLACE FUNCTION reject_supplier_payment_audit() RETURNS trigger AS $ BEGIN IF NEW.action = 'SUPPLIER_PAYMENT_RECORDED' THEN RAISE EXCEPTION 'intentional integration-test audit failure'; END IF; RETURN NEW; END; $ LANGUAGE plpgsql");
+  await pool.query("CREATE OR REPLACE FUNCTION reject_supplier_payment_audit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.action = ''SUPPLIER_PAYMENT_RECORDED'' THEN RAISE EXCEPTION ''intentional integration-test audit failure''; END IF; RETURN NEW; END;'");
   await pool.query('CREATE TRIGGER reject_supplier_payment_audit_trigger BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION reject_supplier_payment_audit()');
   try {
     const failed = await submit('owner-test-token', paymentBody({ amount: '10.00', idempotencyKey: 'bbbbbbbb-1111-4111-8111-111111111111' }));
