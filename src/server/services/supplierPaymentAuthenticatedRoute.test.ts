@@ -13,6 +13,7 @@ process.env.SUPABASE_URL = 'https://supplier-payment-test.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'supplier-payment-test-anon-key';
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const otherTenantId = '99999999-9999-4999-8999-999999999999';
 const branchOneId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const branchTwoId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const supplierOneId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
@@ -31,6 +32,11 @@ const identities: Record<string, { id: string; email: string; user_metadata: { f
     id: '44444444-4444-4444-8444-444444444444',
     email: 'owner@supplier-payment.test',
     user_metadata: { full_name: 'Payment Test Owner' },
+  },
+  'cashier-test-token': {
+    id: '88888888-8888-4888-8888-888888888888',
+    email: 'cashier@supplier-payment.test',
+    user_metadata: { full_name: 'Payment Test Cashier' },
   },
   'procurement-test-token': {
     id: '55555555-5555-4555-8555-555555555555',
@@ -63,6 +69,10 @@ before(async () => {
     [tenantId]
   );
   await pool.query(
+    `INSERT INTO tenants (id, name, slug) VALUES ($1, 'Other Test Tenant', 'supplier-payment-other-test')`,
+    [otherTenantId]
+  );
+  await pool.query(
     `INSERT INTO branches (id, tenant_id, name, code) VALUES
       ($1, $3, 'Test Branch One', 'TST1'),
       ($2, $3, 'Test Branch Two', 'TST2')`,
@@ -78,7 +88,8 @@ before(async () => {
     `INSERT INTO tenant_users (tenant_id, email, display_name, role, permissions, status)
      VALUES
       ($1, 'owner@supplier-payment.test', 'Payment Test Owner', 'owner', '[]'::jsonb, 'active'),
-      ($1, 'procurement@supplier-payment.test', 'Payment Test Procurement', 'procurement', '["purchasing:manage"]'::jsonb, 'active')`,
+      ($1, 'procurement@supplier-payment.test', 'Payment Test Procurement', 'procurement', '["purchasing:manage"]'::jsonb, 'active'),
+      ($1, 'cashier@supplier-payment.test', 'Payment Test Cashier', 'cashier', '[]'::jsonb, 'active')`,
     [tenantId]
   );
   const membership = await pool.query(
@@ -111,27 +122,27 @@ before(async () => {
 after(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   if (pool) {
-    await pool.query('DELETE FROM audit_logs WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM audit_logs WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
     await pool.query('DELETE FROM supplier_payments WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM purchase_orders WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenant_user_branches WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenant_users WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM suppliers WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM branches WHERE tenant_id = $1', [tenantId]);
-    await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
-    await pool.query("DELETE FROM users WHERE uid IN ('44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555')");
+    await pool.query('DELETE FROM tenants WHERE id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
+    await pool.query("DELETE FROM users WHERE uid IN ('44444444-4444-4444-8444-444444444444', '55555555-5555-4555-8555-555555555555', '88888888-8888-4888-8888-888888888888')");
     await pool.end();
   }
   if (originalFetch) globalThis.fetch = originalFetch;
 });
 
-async function submit(token: string, body: Record<string, unknown>) {
+async function submit(token: string, body: Record<string, unknown>, requestedTenantId = tenantId) {
   return fetch(`${baseUrl}/supplier-payments`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
-      'x-tenant-id': tenantId,
+      'x-tenant-id': requestedTenantId,
     },
     body: JSON.stringify(body),
   });
@@ -149,6 +160,12 @@ const paymentBody = (overrides: Record<string, unknown> = {}) => ({
 });
 
 test('authenticated supplier payment enforces permissions, branch scope, balance and idempotency against PostgreSQL', async () => {
+  const noPermission = await submit('cashier-test-token', paymentBody());
+  assert.equal(noPermission.status, 403, 'authenticated cashier without purchasing permission must be denied');
+
+  const crossTenant = await submit('owner-test-token', paymentBody(), otherTenantId);
+  assert.equal(crossTenant.status, 403, 'a membership in one business must not grant access to another tenant');
+
   const forbidden = await submit('procurement-test-token', paymentBody({ purchaseOrderId: purchaseOrderTwoId, supplierId: supplierTwoId }));
   assert.equal(forbidden.status, 403, 'procurement user assigned only to branch one cannot pay a branch two order');
 
@@ -187,4 +204,29 @@ test('authenticated supplier payment enforces permissions, branch scope, balance
     [tenantId, createdBody.data.id]
   );
   assert.equal(audit.rowCount, 1, 'one audit record should be written for the payment');
+
+  // Two simultaneous requests using the same key must create one payment.
+  const concurrentKey = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const concurrentBody = paymentBody({ supplierId: supplierTwoId, purchaseOrderId: purchaseOrderTwoId, amount: '15.00', idempotencyKey: concurrentKey });
+  const concurrentResponses = await Promise.all([submit('owner-test-token', concurrentBody), submit('owner-test-token', concurrentBody)]);
+  assert.deepEqual(concurrentResponses.map((response) => response.status).sort(), [200, 201]);
+  const concurrentRows = await pool.query('SELECT id FROM supplier_payments WHERE tenant_id = $1 AND purchase_order_id = $2 AND idempotency_key = $3', [tenantId, purchaseOrderTwoId, concurrentKey]);
+  assert.equal(concurrentRows.rowCount, 1, 'concurrent retries must persist one payment');
+  const concurrentPo = await pool.query('SELECT paid_amount FROM purchase_orders WHERE id = $1', [purchaseOrderTwoId]);
+  assert.equal(Number(concurrentPo.rows[0].paid_amount), 15);
+
+  // Force audit logging to fail and prove the payment and PO update roll back.
+  await pool.query("CREATE OR REPLACE FUNCTION reject_supplier_payment_audit() RETURNS trigger AS $ BEGIN IF NEW.action = 'SUPPLIER_PAYMENT_RECORDED' THEN RAISE EXCEPTION 'intentional integration-test audit failure'; END IF; RETURN NEW; END; $ LANGUAGE plpgsql");
+  await pool.query('CREATE TRIGGER reject_supplier_payment_audit_trigger BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION reject_supplier_payment_audit()');
+  try {
+    const failed = await submit('owner-test-token', paymentBody({ amount: '10.00', idempotencyKey: 'bbbbbbbb-1111-4111-8111-111111111111' }));
+    assert.equal(failed.status, 500);
+    const afterFailure = await pool.query('SELECT id FROM supplier_payments WHERE tenant_id = $1 AND purchase_order_id = $2', [tenantId, purchaseOrderOneId]);
+    assert.equal(afterFailure.rowCount, 1, 'payment insert must roll back when audit logging fails');
+    const poAfterFailure = await pool.query('SELECT paid_amount FROM purchase_orders WHERE id = $1', [purchaseOrderOneId]);
+    assert.equal(Number(poAfterFailure.rows[0].paid_amount), 30, 'purchase order balance update must roll back with the payment');
+  } finally {
+    await pool.query('DROP TRIGGER IF EXISTS reject_supplier_payment_audit_trigger ON audit_logs');
+    await pool.query('DROP FUNCTION IF EXISTS reject_supplier_payment_audit()');
+  }
 });
