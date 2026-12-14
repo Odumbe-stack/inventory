@@ -7,7 +7,7 @@ on:
     paths:
       - 'src/server/routes/purchasingAndContacts.ts'
       - 'src/server/middleware.ts'
-      - 'src/server/services/supplierPaymentRoute.test.ts'
+      - 'src/server/services/supplierPaymentRoute.test.ts'\n      - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/supplierPaymentIdempotency.test.ts'
       - 'src/db/**'
       - 'package.json'
@@ -15,9 +15,9 @@ on:
       - '.github/workflows/supplier-payment-http-tests.yml'
   push:
     branches:
-      - test/supplier-payment-http
+      - test/supplier-payment-authenticated
     paths:
-      - 'src/server/services/supplierPaymentRoute.test.ts'
+      - 'src/server/services/supplierPaymentRoute.test.ts'\n      - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      TEST_DATABASE_URL: postgresql://test:test@localhost:5432/inventory_test
+      TEST_DATABASE_URL: postgresql://test:test@localhost:5432/inventory_test\n      DATABASE_URL: postgresql://test:test@localhost:5432/inventory_test\n      DATABASE_SSL: 'false'
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
