@@ -15,9 +15,11 @@ process.env.SUPABASE_ANON_KEY = 'inventory-adjustment-test-anon-key';
 const tenantId = 'a1111111-1111-4111-8111-111111111111';
 const otherTenantId = 'a2222222-2222-4222-8222-222222222222';
 const branchId = 'b1111111-1111-4111-8111-111111111111';
+const destinationBranchId = 'b2222222-2222-4222-8222-222222222222';
 const unitId = 'c1111111-1111-4111-8111-111111111111';
 const productId = 'd1111111-1111-4111-8111-111111111111';
 const otherProductId = 'd2222222-2222-4222-8222-222222222222';
+const transferProductId = 'd3333333-3333-4333-8333-333333333333';
 const ownerUid = 'e1111111-1111-4111-8111-111111111111';
 
 let pool: Pool;
@@ -46,8 +48,8 @@ before(async () => {
     [tenantId, otherTenantId],
   );
   await pool.query(
-    "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'Adjustment Test Branch', 'ADJ1')",
-    [branchId, tenantId],
+    "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'Adjustment Test Branch', 'ADJ1'), ($3, $2, 'Transfer Destination Branch', 'ADJ2')",
+    [branchId, tenantId, destinationBranchId],
   );
   await pool.query(
     "INSERT INTO tenant_users (tenant_id, email, display_name, role, permissions, status) VALUES ($1, 'owner@inventory-adjustment.test', 'Inventory Adjustment Test Owner', 'owner', '[]'::jsonb, 'active')",
@@ -58,12 +60,12 @@ before(async () => {
     [unitId, tenantId],
   );
   await pool.query(
-    "INSERT INTO products (id, tenant_id, sku, name, base_unit_id, allow_decimal_quantity) VALUES ($1, $3, 'ADJ-001', 'Adjustment Test Product', $4, false), ($2, $5, 'OTHER-001', 'Other Tenant Product', $4, false)",
-    [productId, otherProductId, tenantId, unitId, otherTenantId],
+    "INSERT INTO products (id, tenant_id, sku, name, base_unit_id, allow_decimal_quantity) VALUES ($1, $3, 'ADJ-001', 'Adjustment Test Product', $4, false), ($2, $5, 'OTHER-001', 'Other Tenant Product', $4, false), ($6, $3, 'TRF-001', 'Transfer Test Product', $4, false)",
+    [productId, otherProductId, tenantId, unitId, otherTenantId, transferProductId],
   );
   await pool.query(
-    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '10.000', '0.000')",
-    [tenantId, branchId, productId],
+    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '10.000', '0.000'), ($1, $4, $5, '12.000', '0.000'), ($1, $6, $5, '2.000', '0.000')",
+    [tenantId, branchId, productId, destinationBranchId, transferProductId, destinationBranchId],
   );
 
   const { catalogueAndInventoryRouter } = await import('../routes/catalogueAndInventory.ts');
@@ -81,6 +83,7 @@ after(async () => {
   if (server) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   if (pool) {
     await pool.query('DELETE FROM audit_logs WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
+    await pool.query('DELETE FROM stock_transfers WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
     await pool.query('DELETE FROM stock_movements WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
     await pool.query('DELETE FROM inventory_balances WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
     await pool.query('DELETE FROM products WHERE tenant_id = ANY($1::uuid[])', [[tenantId, otherTenantId]]);
@@ -101,6 +104,18 @@ async function adjust(body: Record<string, unknown>, requestedTenantId = tenantI
       authorization: 'Bearer inventory-owner-token',
       'content-type': 'application/json',
       'x-tenant-id': requestedTenantId,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function transfer(body: Record<string, unknown>) {
+  return fetch(`${baseUrl}/inventory/transfers`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer inventory-owner-token',
+      'content-type': 'application/json',
+      'x-tenant-id': tenantId,
     },
     body: JSON.stringify(body),
   });
@@ -184,4 +199,103 @@ test('authenticated inventory adjustments preserve stock, ledger, tenant and aud
     [tenantId, productId],
   );
   assert.equal(audit.rows[0].count, 3, 'successful adjustment, damage, and stock-count operations each write one audit event');
+});
+
+
+test('branch transfers dispatch, hold in transit, receive once, and preserve both branch balances', async () => {
+  const sameBranch = await transfer({
+    fromBranchId: branchId,
+    toBranchId: branchId,
+    productId: transferProductId,
+    quantity: '2',
+  });
+  assert.equal(sameBranch.status, 422, 'a transfer cannot target its source branch');
+
+  const insufficient = await transfer({
+    fromBranchId: branchId,
+    toBranchId: destinationBranchId,
+    productId: transferProductId,
+    quantity: '20',
+  });
+  assert.equal(insufficient.status, 409, 'dispatch must not overdraw source stock');
+
+  const fractional = await transfer({
+    fromBranchId: branchId,
+    toBranchId: destinationBranchId,
+    productId: transferProductId,
+    quantity: '1.5',
+  });
+  assert.equal(fractional.status, 422, 'whole-unit products must reject fractional transfers');
+
+  const dispatched = await transfer({
+    fromBranchId: branchId,
+    toBranchId: destinationBranchId,
+    productId: transferProductId,
+    quantity: '5',
+    notes: 'Phase 4 branch transfer test',
+  });
+  assert.equal(dispatched.status, 201);
+  const dispatchedBody = await dispatched.json() as { data: { id: string; status: string; quantity: string } };
+  const transferId = dispatchedBody.data.id;
+  assert.equal(dispatchedBody.data.status, 'in_transit');
+  assert.equal(Number(dispatchedBody.data.quantity), 5);
+
+  const afterDispatch = await pool.query(
+    'SELECT branch_id, quantity, in_transit_quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2 ORDER BY branch_id',
+    [tenantId, transferProductId],
+  );
+  const sourceAfterDispatch = afterDispatch.rows.find((row: { branch_id: string }) => row.branch_id === branchId);
+  const destinationAfterDispatch = afterDispatch.rows.find((row: { branch_id: string }) => row.branch_id === destinationBranchId);
+  assert.equal(Number(sourceAfterDispatch.quantity), 7);
+  assert.equal(Number(destinationAfterDispatch.quantity), 2);
+  assert.equal(Number(destinationAfterDispatch.in_transit_quantity), 5);
+
+  const received = await fetch(`${baseUrl}/inventory/transfers/${transferId}/receive`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer inventory-owner-token',
+      'content-type': 'application/json',
+      'x-tenant-id': tenantId,
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(received.status, 200);
+  const receivedBody = await received.json() as { data: { status: string; receivedAt: string | null } };
+  assert.equal(receivedBody.data.status, 'received');
+  assert.ok(receivedBody.data.receivedAt);
+
+  const duplicateReceipt = await fetch(`${baseUrl}/inventory/transfers/${transferId}/receive`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer inventory-owner-token',
+      'content-type': 'application/json',
+      'x-tenant-id': tenantId,
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(duplicateReceipt.status, 409, 'a transfer cannot be received twice');
+
+  const afterReceipt = await pool.query(
+    'SELECT branch_id, quantity, in_transit_quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2 ORDER BY branch_id',
+    [tenantId, transferProductId],
+  );
+  const sourceAfterReceipt = afterReceipt.rows.find((row: { branch_id: string }) => row.branch_id === branchId);
+  const destinationAfterReceipt = afterReceipt.rows.find((row: { branch_id: string }) => row.branch_id === destinationBranchId);
+  assert.equal(Number(sourceAfterReceipt.quantity), 7, 'receipt must not change source stock again');
+  assert.equal(Number(destinationAfterReceipt.quantity), 7, 'receipt adds the dispatched quantity to destination stock exactly once');
+  assert.equal(Number(destinationAfterReceipt.in_transit_quantity), 0);
+
+  const movements = await pool.query(
+    "SELECT movement_type, quantity_delta FROM stock_movements WHERE tenant_id = $1 AND source_id = $2 ORDER BY movement_type",
+    [tenantId, transferId],
+  );
+  assert.equal(movements.rows.length, 2);
+  assert.deepEqual(movements.rows.map((row: { movement_type: string }) => row.movement_type), ['transfer_in', 'transfer_out']);
+  assert.deepEqual(movements.rows.map((row: { quantity_delta: string }) => Number(row.quantity_delta)), [5, -5]);
+
+  const audit = await pool.query(
+    "SELECT action FROM audit_logs WHERE tenant_id = $1 AND entity_type = 'stock_transfer' AND entity_id = $2 ORDER BY action",
+    [tenantId, transferId],
+  );
+  assert.deepEqual(audit.rows.map((row: { action: string }) => row.action), ['TRANSFER_DISPATCHED', 'TRANSFER_RECEIVED']);
 });
