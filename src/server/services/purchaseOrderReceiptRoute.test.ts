@@ -185,6 +185,7 @@ test('partial and final goods receipts update stock, PO balances, receipt ledger
 
 test('over-receiving a purchase-order line rolls back the receipt and stock changes', async () => {
   const po = await createPurchaseOrder('2');
+  const beforeBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
   const response = await receive(po.id, po.itemId, '3');
   assert.equal(response.status, 422);
 
@@ -193,11 +194,13 @@ test('over-receiving a purchase-order line rolls back the receipt and stock chan
   const balance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
   assert.equal(receipts.rows[0].count, 0);
   assert.equal(Number(item.rows[0].received_qty), 0);
-  assert.equal(balance.rows.length, 0);
+  assert.deepEqual(balance.rows, beforeBalance.rows);
 });
 
 test('goods-receipt audit failure rolls back GRN, PO quantities, stock and stock ledger together', async () => {
   const po = await createPurchaseOrder('2');
+  const beforeBalance = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const beforeMovements = await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE source_type = 'goods_receipt' AND product_id = $1", [productId]);
   await pool.query("CREATE OR REPLACE FUNCTION reject_goods_receipt_audit() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN IF NEW.action = ''GOODS_RECEIPT_POSTED'' THEN RAISE EXCEPTION ''intentional goods receipt audit failure''; END IF; RETURN NEW; END;'");
   await pool.query('CREATE TRIGGER reject_goods_receipt_audit_trigger BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION reject_goods_receipt_audit()');
   try {
@@ -213,8 +216,8 @@ test('goods-receipt audit failure rolls back GRN, PO quantities, stock and stock
     assert.equal(Number(item.rows[0].received_qty), 0);
     assert.equal(order.rows[0].status, 'open');
     assert.equal(Number(order.rows[0].received_amount), 0);
-    assert.equal(balance.rows.length, 0);
-    assert.equal(movements.rows[0].count, 0);
+    assert.deepEqual(balance.rows, beforeBalance.rows);
+    assert.equal(movements.rows[0].count, beforeMovements.rows[0].count);
   } finally {
     await pool.query('DROP TRIGGER IF EXISTS reject_goods_receipt_audit_trigger ON audit_logs');
     await pool.query('DROP FUNCTION IF EXISTS reject_goods_receipt_audit()');
