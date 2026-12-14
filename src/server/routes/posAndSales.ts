@@ -188,7 +188,17 @@ posAndSalesRouter.post(
       });
 
       res.status(201).json({ data: shift });
-    } catch (err) {
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'SHIFT_ALREADY_OPEN_BY_USER') {
+        return res.status(409).json({ error: 'You already have an open register for this branch.' });
+      }
+      if (message.startsWith('SHIFT_ALREADY_OPEN_BY_OTHER:')) {
+        return res.status(409).json({ error: `Register is already open and assigned to ${message.slice('SHIFT_ALREADY_OPEN_BY_OTHER:'.length)}. Another user cannot open a register until that cashier closes it.` });
+      }
+      if (message === 'INVALID_OPENING_FLOAT') {
+        return res.status(422).json({ error: 'Initial opening float must be a non-negative number.' });
+      }
       console.error('Error opening register:', err);
       res.status(500).json({ error: 'Failed to open cash register.' });
     }
@@ -409,7 +419,13 @@ posAndSalesRouter.post(
           closingDrawerBalance: result.closingDrawerBalanceFormatted,
         },
       });
-    } catch (err) {
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'SHIFT_NOT_FOUND') return res.status(404).json({ error: 'Register not found.' });
+      if (message === 'SHIFT_ALREADY_CLOSED') return res.status(409).json({ error: 'Register is already closed.' });
+      if (message.startsWith('SHIFT_NOT_OWNER:')) {
+        return res.status(403).json({ error: `Only the assigned user who opened this register (${message.slice('SHIFT_NOT_OWNER:'.length)}) can close it.` });
+      }
       console.error('Error closing register:', err);
       res.status(500).json({ error: 'Failed to close cash register.' });
     }
@@ -437,7 +453,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
         const [freshSale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, sale.id), eq(sales.tenantId, tenantId)));
+.where(and(eq(sales.id, sale.id), eq(sales.tenantId, tenantId)))
+          .for('update');
         if (!freshSale) return;
 
         let remainingSaleBalanceCents = Math.max(0, toCents(freshSale.balanceDue));
