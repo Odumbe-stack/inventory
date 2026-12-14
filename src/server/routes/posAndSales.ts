@@ -1037,10 +1037,9 @@ posAndSalesRouter.post(
       const { amount, method = 'cash', providerReference } = req.body;
       const amountCents = toCents(amount);
       if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return res.status(400).json({ error: 'Enter a valid payment amount greater than zero.' });
-      if (!['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) return res.status(400).json({ error: 'Select a valid payment method.' });
+      if (!['cash', 'card', 'bank_transfer'].includes(method)) return res.status(400).json({ error: 'Select a valid payment method.' });
       if (providerReference !== undefined && providerReference !== null && typeof providerReference !== 'string') return res.status(400).json({ error: 'Payment reference must be text.' });
       const cleanReference = typeof providerReference === 'string' ? providerReference.trim() || null : null;
-      if (method === 'mpesa' && !cleanReference) return res.status(400).json({ error: 'Enter the M-Pesa transaction code.' });
 
       const result = await db.transaction(async (tx) => {
         const [sale] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId))).for('update');
