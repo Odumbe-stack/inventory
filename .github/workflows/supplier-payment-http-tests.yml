@@ -27,6 +27,7 @@ on:
       - test/pos-checkout-mpesa-credit
       - test/pos-checkout-failure-atomicity
       - test/mpesa-failure-callback-security
+      - test/pos-concurrent-checkout-stock
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
