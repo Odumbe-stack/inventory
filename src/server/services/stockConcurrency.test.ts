@@ -246,3 +246,52 @@ test('an STK query failure cannot overwrite a successful callback result', { ski
     await pool.end();
   }
 });
+
+
+test('the first successful callback is retained when STK Query completed first', { skip: !connectionString }, async () => {
+  const pool = new Pool({ connectionString, max: 2 });
+  const table = `mpesa_callback_first_write_${randomUUID().replaceAll('-', '')}`;
+
+  try {
+    await pool.query(`CREATE TABLE "${table}" (
+      id integer PRIMARY KEY,
+      status text NOT NULL,
+      result_code integer,
+      callback_payload jsonb
+    )`);
+    await pool.query(`INSERT INTO "${table}" VALUES (1, 'succeeded', 0, NULL)`);
+
+    const callback = { Body: { stkCallback: { ResultCode: 0 } } };
+    await pool.query(
+      `UPDATE "${table}"
+       SET result_code = $1,
+           callback_payload = $2,
+           status = CASE
+             WHEN $1 = 0 AND status = 'succeeded' THEN 'succeeded'
+             WHEN $1 = 0 THEN 'callback_received'
+             ELSE 'failed'
+           END
+       WHERE id = 1 AND callback_payload IS NULL
+         AND status IN ('pending','callback_received','succeeded')`,
+      [0, callback],
+    );
+
+    const replay = { Body: { stkCallback: { ResultCode: 1032 } } };
+    await pool.query(
+      `UPDATE "${table}"
+       SET result_code = $1, callback_payload = $2,
+           status = CASE WHEN $1 = 0 THEN 'callback_received' ELSE 'failed' END
+       WHERE id = 1 AND callback_payload IS NULL
+         AND status IN ('pending','callback_received','succeeded')`,
+      [1032, replay],
+    );
+
+    const result = await pool.query(`SELECT status, result_code, callback_payload FROM "${table}" WHERE id = 1`);
+    assert.equal(result.rows[0].status, 'succeeded');
+    assert.equal(result.rows[0].result_code, 0);
+    assert.equal(result.rows[0].callback_payload.Body.stkCallback.ResultCode, 0);
+  } finally {
+    await pool.query(`DROP TABLE IF EXISTS "${table}"`);
+    await pool.end();
+  }
+});
