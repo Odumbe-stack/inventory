@@ -333,13 +333,30 @@ reportsAndAuditRouter.get(
 
       for (const ri of scopedRItems) {
         const orig = sItemMap.get(ri.saleItemId);
-        const cur = byProduct.get(ri.productId);
-        if (cur) {
-          cur.baseQtyReturnedMilli += toMilli(ri.baseQuantity);
-          cur.returnsCents += toCents(ri.refundLineAmount);
-          const costSnap = orig ? toCents(orig.costSnapshot) : 0;
-          cur.costCents -= multiplyQtyByMoney(toMilli(ri.baseQuantity), costSnap);
+        let cur = byProduct.get(ri.productId);
+
+        // A return can occur in this reporting period even when its original
+        // sale was in an earlier period. Keep that return visible as a
+        // return-only product row instead of silently dropping its value.
+        if (!cur) {
+          const prod = pMap.get(ri.productId);
+          cur = {
+            productId: ri.productId,
+            sku: prod?.sku || '-',
+            name: orig?.productName || prod?.name || 'Unknown product',
+            baseQtySoldMilli: 0,
+            baseQtyReturnedMilli: 0,
+            grossRevenueCents: 0,
+            returnsCents: 0,
+            costCents: 0,
+          };
+          byProduct.set(ri.productId, cur);
         }
+
+        cur.baseQtyReturnedMilli += toMilli(ri.baseQuantity);
+        cur.returnsCents += toCents(ri.refundLineAmount);
+        const costSnap = orig ? toCents(orig.costSnapshot) : 0;
+        cur.costCents -= multiplyQtyByMoney(toMilli(ri.baseQuantity), costSnap);
       }
 
       const rows = Array.from(byProduct.values()).map((r) => {
