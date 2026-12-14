@@ -26,6 +26,7 @@ export function ShiftsView() {
   const [paidOutRegister, setPaidOutRegister] = useState<CashierShift | null>(null);
   const [paidOutAmount, setPaidOutAmount] = useState('');
   const [paidOutReason, setPaidOutReason] = useState('');
+  const [paidOutHistory, setPaidOutHistory] = useState<Record<string, Array<{ id: string; amount: string; reason: string; createdAt: string; recordedBy: string | null; recordedByName: string | null }>>>({});
 
   const loadRegisters = useCallback(async () => {
     setLoading(true);
@@ -35,6 +36,15 @@ export function ShiftsView() {
         nextShiftFloats?: Record<string, NextShiftFloatInfo>;
       }>('/shifts');
       setRegisters(res.data);
+      const historyEntries = await Promise.all(res.data.map(async (shift) => {
+        try {
+          const history = await apiFetch<{ data: Array<{ id: string; amount: string; reason: string; createdAt: string; recordedBy: string | null; recordedByName: string | null }> }>(`/shifts/${shift.id}/paid-outs`);
+          return [shift.id, history.data] as const;
+        } catch {
+          return [shift.id, []] as const;
+        }
+      }));
+      setPaidOutHistory(Object.fromEntries(historyEntries));
       if (res.nextShiftFloats) {
         setBranchFloats(res.nextShiftFloats);
       }
@@ -343,6 +353,39 @@ export function ShiftsView() {
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800">Paid-Out Transaction History</span>
+                <span className="text-[11px] text-slate-500">{(paidOutHistory[openRegisterForBranch.id] || []).length} records</span>
+              </div>
+              {(paidOutHistory[openRegisterForBranch.id] || []).length === 0 ? (
+                <p className="px-4 py-4 text-xs text-slate-500">No paid-outs have been recorded for this shift.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-white text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2 font-medium">Date / Time</th>
+                        <th className="px-4 py-2 font-medium">Reason</th>
+                        <th className="px-4 py-2 font-medium">Recorded By</th>
+                        <th className="px-4 py-2 font-medium text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(paidOutHistory[openRegisterForBranch.id] || []).map((item) => (
+                        <tr key={item.id}>
+                          <td className="px-4 py-2 whitespace-nowrap text-slate-600">{formatDateTime(item.createdAt, tz)}</td>
+                          <td className="px-4 py-2 text-slate-800">{item.reason || '—'}</td>
+                          <td className="px-4 py-2 text-slate-600">{item.recordedByName || item.recordedBy || 'Unknown'}</td>
+                          <td className="px-4 py-2 text-right font-mono font-semibold text-amber-700">-{formatMoney(item.amount, currency)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             {isAssignedToCurrentUser && canManageRegister && (
