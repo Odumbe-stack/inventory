@@ -190,7 +190,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     // Payment breakdown
     const allPayments = await db.select().from(payments).where(eq(payments.tenantId, tenantId));
-    const salePayments = allPayments.filter((p) => p.saleId && saleIds.has(p.saleId) && p.paymentType === 'sale_payment');
+    const salePayments = allPayments.filter((p) => p.saleId && saleIds.has(p.saleId) && p.paymentType === 'sale_payment' && p.status === 'settled');
     const paymentMixMap = new Map<string, number>();
     for (const p of salePayments) {
       paymentMixMap.set(p.method, (paymentMixMap.get(p.method) || 0) + toCents(p.amount));
