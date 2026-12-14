@@ -44,30 +44,7 @@ before(async () => {
     return originalFetch(input, init);
   }) as typeof globalThis.fetch;
 
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
-      branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
-      created_by integer REFERENCES users(id) ON DELETE SET NULL,
-      phone_number text NOT NULL,
-      amount numeric(18,2) NOT NULL,
-      account_reference text NOT NULL,
-      checkout_request_id text UNIQUE,
-      merchant_request_id text,
-      result_code integer,
-      result_description text,
-      mpesa_receipt_number text,
-      transaction_date text,
-      callback_payload jsonb,
-      checkout_payload jsonb,
-      sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
-      status text NOT NULL DEFAULT 'pending',
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      callback_token_hash text
-    )
-  `);
+;
 
   await pool.query(
     "INSERT INTO tenants (id, name, slug, allow_negative_stock, tax_rate, enable_shifts) VALUES ($1, 'POS Checkout Test', 'pos-checkout-test', false, '0.00', true)",
