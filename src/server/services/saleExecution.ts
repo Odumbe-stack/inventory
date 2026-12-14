@@ -96,8 +96,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
         eq(cashierShifts.cashierUserId, actorUser.id),
         eq(cashierShifts.status, 'open')
       )
-    )
-    .for('update');
+    );
 
   if (tenant.enableShifts && !openShift) {
     throw new Error('NO_OPEN_SHIFT');
@@ -459,14 +458,28 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
   }
 
   if (openShift && cashTenderedCents > 0) {
+    // Lock the shift only after stock rows have been updated. Returns and sale
+    // edits use the same inventory-then-shift lock order, avoiding lock cycles.
+    const [lockedShift] = await tx
+      .select()
+      .from(cashierShifts)
+      .where(and(
+        eq(cashierShifts.id, openShift.id),
+        eq(cashierShifts.tenantId, tenant.id),
+        eq(cashierShifts.status, 'open'),
+      ))
+      .for('update');
+
+    if (!lockedShift) throw new Error('NO_OPEN_SHIFT');
+
     const netCashCents = Math.max(0, cashTenderedCents - changeGivenCents);
-    const nextCashSales = toCents(openShift.cashSalesTotal) + netCashCents;
+    const nextCashSales = toCents(lockedShift.cashSalesTotal) + netCashCents;
     const nextExpected = Math.max(
       0,
-      toCents(openShift.openingFloat) +
+      toCents(lockedShift.openingFloat) +
         nextCashSales -
-        toCents(openShift.cashRefundsTotal) -
-        toCents(openShift.paidOutsTotal)
+        toCents(lockedShift.cashRefundsTotal) -
+        toCents(lockedShift.paidOutsTotal)
     );
     await tx
       .update(cashierShifts)
@@ -474,7 +487,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
         cashSalesTotal: fromCents(nextCashSales),
         expectedCash: fromCents(nextExpected),
       })
-      .where(eq(cashierShifts.id, openShift.id));
+      .where(eq(cashierShifts.id, lockedShift.id));
   }
 
   await tx.insert(auditLogs).values({
