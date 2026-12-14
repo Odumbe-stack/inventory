@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 
 // Configure a syntactically valid Supabase client before importing the router.
 // No token is supplied, so the request must be rejected before any database work.
+process.env.DATABASE_URL ||= process.env.TEST_DATABASE_URL || 'postgresql://test:test@127.0.0.1:5432/inventory_test';
+process.env.DATABASE_SSL = 'false';
 process.env.SUPABASE_URL = 'https://supplier-payment-test.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'supplier-payment-test-anon-key';
 
