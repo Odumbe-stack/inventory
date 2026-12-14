@@ -39,6 +39,18 @@ import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTe
 
 export const reportsAndAuditRouter = Router();
 
+const isValidReportDate = (value: string): boolean => {
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+const hasValidReportDateRange = (startDate: string, endDate: string): boolean => {
+  if (startDate && !isValidReportDate(startDate)) return false;
+  if (endDate && !isValidReportDate(endDate)) return false;
+  return !(startDate && endDate && startDate > endDate);
+};
+
 reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContext, requirePermission('reports:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
@@ -46,8 +58,11 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
     if (branchId && !canAccessBranch(req, branchId)) {
       return res.status(403).json({ error: 'You are not assigned to this branch.' });
     }
-    const startDate = (req.query.startDate as string) || '';
-    const endDate = (req.query.endDate as string) || '';
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : '';
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : '';
+    if (!hasValidReportDateRange(startDate, endDate)) {
+      return res.status(400).json({ error: 'Report dates must be valid YYYY-MM-DD values, and startDate cannot be after endDate.' });
+    }
 
     const allSales = await db
       .select()
@@ -263,8 +278,11 @@ reportsAndAuditRouter.get(
       if (branchId && !canAccessBranch(req, branchId)) {
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
-      const startDate = (req.query.startDate as string) || '';
-      const endDate = (req.query.endDate as string) || '';
+      const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : '';
+      const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : '';
+      if (!hasValidReportDateRange(startDate, endDate)) {
+        return res.status(400).json({ error: 'Report dates must be valid YYYY-MM-DD values, and startDate cannot be after endDate.' });
+      }
 
       const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
       const filteredSales = allSales.filter((s) => {
