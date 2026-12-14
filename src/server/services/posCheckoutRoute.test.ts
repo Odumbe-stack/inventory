@@ -272,3 +272,58 @@ test('M-Pesa callback is authenticated and persisted once; confirmed checkout fi
   const mpesaPayments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QAB123TEST'", [tenantId]);
   assert.equal(mpesaPayments.rows[0].count, 1);
 });
+
+
+test('insufficient stock rejects checkout without creating sale, payment, movement or drawer changes', async () => {
+  const key = 'pos-checkout-insufficient-stock-001';
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const beforeSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
+  const response = await fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'idempotency-key': key },
+    body: JSON.stringify({
+      branchId,
+      items: [{ productId, unitId, quantity: '999' }],
+      payments: [{ method: 'cash', amount: '99900.00' }],
+    }),
+  });
+  assert.equal(response.status, 409);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /Insufficient stock/);
+
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const afterSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
+  const movements = await pool.query('SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1 AND movement_type = \'sale\' AND reason LIKE $2', [tenantId, '%POS-TEST-001%']);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
+  assert.equal(afterSales.rows[0].count, beforeSales.rows[0].count);
+  assert.equal(movements.rows[0].count, 0);
+});
+
+test('underpaid checkout is rejected without changing stock or cash drawer totals', async () => {
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const response = await checkout([{ method: 'cash', amount: '99.99' }], 'pos-checkout-underpaid-001');
+  assert.equal(response.status, 422);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /less than the sale grand total/i);
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
+});
+
+test('manual M-Pesa reference is rejected so an unconfirmed payment cannot create a sale', async () => {
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
+  const response = await checkout([{ method: 'mpesa', amount: '100.00', providerReference: 'MANUAL-UNCONFIRMED' }], 'pos-checkout-manual-mpesa-001');
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error: string };
+  assert.match(body.error, /must be confirmed through STK Push/i);
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.equal(afterSales.rows[0].count, beforeSales.rows[0].count);
+});
