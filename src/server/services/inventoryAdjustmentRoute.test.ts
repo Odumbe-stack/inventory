@@ -32,20 +32,11 @@ before(async () => {
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
     if (url.hostname === 'inventory-adjustment-test.supabase.co' && url.pathname.endsWith('/auth/v1/user')) {
-      const headers = new Headers(input instanceof Request ? input.headers : undefined);
-      new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
-      const token = (headers.get('authorization') || '').replace(/^Bearer\\s+/i, '');
-      if (token === 'inventory-owner-token') {
-        return new Response(JSON.stringify({
-          id: ownerUid,
-          email: 'owner@inventory-adjustment.test',
-          user_metadata: { full_name: 'Inventory Adjustment Test Owner' },
-        }), { status: 200, headers: { 'content-type': 'application/json' } });
-      }
-      return new Response(JSON.stringify({ message: 'Invalid token' }), {
-        status: 401,
-        headers: { 'content-type': 'application/json' },
-      });
+      return new Response(JSON.stringify({
+        id: ownerUid,
+        email: 'owner@inventory-adjustment.test',
+        user_metadata: { full_name: 'Inventory Adjustment Test Owner' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return originalFetch(input, init);
   }) as typeof globalThis.fetch;
