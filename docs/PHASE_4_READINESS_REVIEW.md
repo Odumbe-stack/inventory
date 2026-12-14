@@ -2,16 +2,16 @@
 
 **Review date:** 14 December 2026  
 **Repository:** `Odumbe-stack/inventory`  
-**Review status:** Validation expanded; production readiness not yet approved.
+**Review status:** Automated validation expanded; production readiness not yet approved.
 
 ## 1. Verified automated validation
 
 The Phase 4 GitHub Actions workflow runs against an isolated PostgreSQL 16 database. The suite uses synthetic business records and mocked Supabase identity responses. It does not use production customer, inventory, financial, Safaricom or bank records.
 
-The latest cumulative run on PR #31 completed successfully:
+The latest cumulative run on PR #41 completed successfully:
 
-- 56 tests passed
-- 0 failed, cancelled or skipped
+- **86 tests passed**
+- **0 failed, cancelled or skipped**
 - TypeScript check passed
 - Vite production build passed
 
@@ -25,12 +25,23 @@ Latest cumulative test counts by PR:
 | #29 | POS authentication, permission denial, tenant selection boundary, invalid phone validation | 50 |
 | #30 | Purchase order creation, partial/final goods receipts, over-receipt rollback, audit rollback | 53 |
 | #31 | Direct purchase, partial supplier payment, cost update, invalid payment amount and audit rollback | 56 |
+| #33 | POS branch assignment: assigned cashier can read own-branch intent but cannot read or sell in an unassigned branch | 58 |
+| #34 | Product creation, unit conversion, opening stock, duplicate SKU, validation, tenant isolation and audit rollback | 62 |
+| #35 | Customer credit repayment, cash drawer update, idempotency, overpayment, no-open-shift and audit rollback | 67 |
+| #36 | Quotation creation without stock reduction, finalization, underpayment and transactional rollback | 70 |
+| #37 | Cash/non-cash expenses, paid-outs, expected cash, variance, insufficient drawer and audit rollback | 75 |
+| #38 | Shift opening, paid-outs, closing, variance, cash carry-over and concurrent drawer operations | 78 |
+| #39 | Inventory valuation, stock status, archived-product filtering, gross profit, sale-time cost, returns and branch-scoped expenses | 81 |
+| #40 | Raw SQL console disabled in production, feature-flag requirement and owner-only restriction | 84 |
+| #41 | Shared response security headers and production-only HSTS | 86 |
 
 Earlier PRs #19–#25 add supplier payment authentication/authorization/idempotency, inventory adjustments, branch transfers, sales returns, concurrent returns, cash drawer reconciliation, POS split payments, M-Pesa finalization, checkout idempotency and checkout failure atomicity.
 
 ## 2. Pull request state
 
-PRs #19–#31 are open, unmerged and reported mergeable by GitHub at the time of review. They form a stacked sequence of dependent branches; merge order and base-branch updates must be handled deliberately. No production merge was performed as part of this verification pass.
+PRs #19–#41 are open and unmerged. PR #32 contains this readiness review. PRs #33–#41 add further coverage and hardening after the original PR #31 review. These changes form a stacked sequence of dependent branches; merge order and base-branch updates must be handled deliberately.
+
+No PR was merged, no production deployment was performed, and no production financial or inventory data was changed during this verification pass.
 
 ## 3. Important findings and remaining risks
 
@@ -43,14 +54,23 @@ PRs #19–#31 are open, unmerged and reported mergeable by GitHub at the time of
 
 ### Security hardening
 
-The Express entry points currently set JSON body limits and basic `X-Content-Type-Options` and `Referrer-Policy` headers. This review did not find a configured application-level rate limiter or Content Security Policy in the entry-point middleware.
+The Express server and Vercel API entry point now share response-header middleware. Automated tests verify:
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `X-Frame-Options: DENY`
+- A Permissions-Policy disabling geolocation and microphone access
+- HSTS only when `NODE_ENV=production`
 
-Before go-live:
+The raw SQL console is tested as disabled in production even if its feature flag is enabled. Non-production access requires the explicit flag, and a cashier/non-owner is denied.
+
+POS-specific branch access now has an isolated integration test. That is a useful authorization proof, but it does not replace browser-based role testing in staging.
+
+Still outstanding before go-live:
 - Add and test rate limiting for login/token-sensitive endpoints, STK Push initiation and callback abuse controls. A serverless-safe shared store is preferable to a process-local counter.
 - Define and deploy a Content Security Policy and review the remaining security headers.
 - Confirm the intended same-origin/CORS model for every production frontend and integration.
-- Verify POS-specific branch-scoped access with a dedicated end-to-end staff identity test. General branch authorization is covered in the existing supplier/inventory integration work, but that is not a substitute for a POS-specific proof.
 - Review audit-log access, retention, alerting and sensitive-field redaction in operational logs.
+- Perform a broader independent security review, including dependency and deployment configuration review.
 
 ### Operations and resilience
 
@@ -74,11 +94,11 @@ Recent Vercel preview attempts encountered the account's daily free-tier deploym
 
 **Do not label this system production-ready yet.**
 
-The transactional integration coverage is substantially stronger, and the latest automated test/typecheck/build pipeline passes. However, the provider sandbox round trip, production configuration, POS-specific branch access proof, rate limiting/CSP, backup restore, monitoring, load testing and end-to-end operational acceptance are still open release gates.
+The transactional integration coverage is now substantially stronger: 86 tests, TypeScript validation and the frontend production build all pass in CI. However, the provider sandbox round trip, production configuration, rate limiting/CSP, backup restore, monitoring, load testing and end-to-end operational acceptance remain open release gates.
 
 Recommended release sequence:
 
-1. Complete security hardening and POS branch-scope tests.
+1. Complete rate limiting, CSP and the remaining security review.
 2. Complete Safaricom sandbox/UAT and payment/refund reconciliation.
 3. Complete backup/restore and operational monitoring checks.
 4. Run browser-based role workflows and load tests in staging.
