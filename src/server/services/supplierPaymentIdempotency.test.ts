@@ -102,15 +102,15 @@ test('supplier payment integrity: partial balances, limits, supplier ownership, 
               ('tenant-b', 1, 'supplier-a', 60.00, 0.00)`,
     );
 
-    await test('partial payments update paid and outstanding amounts exactly', async () => {
+    {
       await submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '30.00', method: 'cash', key: randomUUID() });
       await submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '20.00', method: 'mpesa', key: randomUUID() });
       const order = await pool.query(`SELECT paid_amount, received_amount - paid_amount AS outstanding FROM "${orderTable}" WHERE tenant_id = 'tenant-a' AND id = 1`);
       assert.equal(order.rows[0].paid_amount, '50.00');
       assert.equal(order.rows[0].outstanding, '50.00');
-    });
+    }
 
-    await test('overpayment is rejected without changing the order or payment ledger', async () => {
+    {
       const before = await pool.query(`SELECT paid_amount FROM "${orderTable}" WHERE tenant_id = 'tenant-a' AND id = 1`);
       await assert.rejects(
         submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '50.01', method: 'bank_transfer', key: randomUUID() }),
@@ -120,18 +120,18 @@ test('supplier payment integrity: partial balances, limits, supplier ownership, 
       const count = await pool.query(`SELECT COUNT(*)::int AS count FROM "${paymentTable}" WHERE tenant_id = 'tenant-a' AND order_id = 1`);
       assert.equal(after.rows[0].paid_amount, before.rows[0].paid_amount);
       assert.equal(count.rows[0].count, 2);
-    });
+    }
 
-    await test('purchase order cannot be paid by a different supplier', async () => {
+    {
       await assert.rejects(
         submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 2, amount: '10.00', method: 'cheque', key: randomUUID() }),
         /PO_SUPPLIER_MISMATCH/,
       );
       const count = await pool.query(`SELECT COUNT(*)::int AS count FROM "${paymentTable}" WHERE order_id = 2`);
       assert.equal(count.rows[0].count, 0);
-    });
+    }
 
-    await test('same idempotency key and same payload do not post twice', async () => {
+    {
       const key = randomUUID();
       const input = { tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '10.00', method: 'cash', key };
       assert.deepEqual(await submit(input), { duplicate: false });
@@ -140,31 +140,31 @@ test('supplier payment integrity: partial balances, limits, supplier ownership, 
       const order = await pool.query(`SELECT paid_amount FROM "${orderTable}" WHERE tenant_id = 'tenant-a' AND id = 1`);
       assert.equal(count.rows[0].count, 1);
       assert.equal(order.rows[0].paid_amount, '60.00');
-    });
+    }
 
-    await test('reusing an idempotency key with a different amount is rejected', async () => {
+    {
       const key = randomUUID();
       await submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '5.00', method: 'mpesa', key });
       await assert.rejects(
         submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '6.00', method: 'mpesa', key }),
         /IDEMPOTENCY_KEY_REUSED/,
       );
-    });
+    }
 
-    await test('tenant scoping keeps identical order IDs financially separate', async () => {
+    {
       await submit({ tenantId: 'tenant-b', supplierId: 'supplier-a', orderId: 1, amount: '15.00', method: 'bank_transfer', key: randomUUID() });
       const a = await pool.query(`SELECT paid_amount FROM "${orderTable}" WHERE tenant_id = 'tenant-a' AND id = 1`);
       const b = await pool.query(`SELECT paid_amount FROM "${orderTable}" WHERE tenant_id = 'tenant-b' AND id = 1`);
       assert.equal(a.rows[0].paid_amount, '65.00');
       assert.equal(b.rows[0].paid_amount, '15.00');
-    });
+    }
 
-    await test('unsupported payment methods are rejected before any posting', async () => {
+    {
       await assert.rejects(
         submit({ tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '1.00', method: 'crypto', key: randomUUID() }),
         /INVALID_METHOD/,
       );
-    });
+    }
   } finally {
     await pool.query(`DROP TABLE IF EXISTS "${paymentTable}"`);
     await pool.query(`DROP TABLE IF EXISTS "${orderTable}"`);
