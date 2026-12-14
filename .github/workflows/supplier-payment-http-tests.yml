@@ -12,6 +12,7 @@ on:
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/supplierPaymentIdempotency.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
+      - 'src/server/services/salesReturnRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
       - 'bun.lock'
@@ -20,10 +21,12 @@ on:
     branches:
       - test/supplier-payment-authenticated
       - test/inventory-adjustment-route
+      - test/sales-return-route
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
+      - 'src/server/services/salesReturnRoute.test.ts'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
 jobs:
