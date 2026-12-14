@@ -13,6 +13,7 @@ on:
       - 'src/server/services/supplierPaymentIdempotency.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - 'src/server/services/salesReturnRoute.test.ts'
+      - 'src/server/services/posCheckoutRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
       - 'bun.lock'
@@ -23,6 +24,7 @@ on:
       - test/inventory-adjustment-route
       - test/sales-return-route
       - test/sales-return-concurrency-drawer
+      - test/pos-checkout-mpesa-credit
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
