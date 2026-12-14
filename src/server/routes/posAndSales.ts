@@ -335,6 +335,13 @@ posAndSalesRouter.post(
           ? 0
           : toCents(cashSubmitted);
 
+      if (!Number.isSafeInteger(countedCents) || !Number.isSafeInteger(cashSubmittedCents)) {
+        return res.status(422).json({ error: 'Counted and submitted cash amounts must be within the supported money range.' });
+      }
+      if (varianceNotes !== undefined && varianceNotes !== null && typeof varianceNotes !== 'string') {
+        return res.status(400).json({ error: 'Variance notes must be text.' });
+      }
+
       if (cashSubmittedCents > countedCents) {
         return res.status(422).json({
           error: 'Cash submitted to authority cannot exceed physical counted cash in the drawer.',
