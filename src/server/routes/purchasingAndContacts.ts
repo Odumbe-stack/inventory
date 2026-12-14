@@ -21,6 +21,7 @@ import {
   unitsOfMeasure,
 } from '../../db/schema.ts';
 import { fromCents, fromMilli, isWholeMilli, multiplyQtyByFactor, multiplyQtyByMoney, toCents, toMilli } from '../decimal.ts';
+import { calculateOutstandingCreditCents, isMatchingCreditRepayment } from '../services/customerCreditRepayment.ts';
 import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTenantContext, verifyBranchBelongsToTenant } from '../middleware.ts';
 
 export const purchasingAndContactsRouter = Router();
@@ -1115,7 +1116,7 @@ purchasingAndContactsRouter.get('/customers', requireAuth, requireTenantContext,
     const allRepayments = await db
       .select()
       .from(payments)
-      .where(and(eq(payments.tenantId, tenantId), eq(payments.paymentType, 'credit_repayment')));
+      .where(and(eq(payments.tenantId, tenantId), eq(payments.paymentType, 'credit_repayment'), eq(payments.status, 'settled')));
 
     const enriched = custRows.map((c) => {
       const custSales = allSales.filter((s) => s.customerId === c.id);
@@ -1187,15 +1188,20 @@ purchasingAndContactsRouter.post(
       const customerId = req.params.id;
       const { amount, method = 'mpesa', providerReference } = req.body;
       const amtCents = toCents(amount);
-      if (amtCents <= 0) return res.status(400).json({ error: 'Payment amount must be positive.' });
-      if (!['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) {
+      if (!Number.isSafeInteger(amtCents) || amtCents <= 0) {
+        return res.status(400).json({ error: 'Payment amount must be a positive valid amount.' });
+      }
+      if (typeof method !== 'string' || !['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) {
         return res.status(400).json({ error: 'Select a valid repayment method.' });
       }
-      const cleanReference = typeof providerReference === 'string' ? providerReference.trim() : null;
+      if (providerReference !== undefined && providerReference !== null && typeof providerReference !== 'string') {
+        return res.status(400).json({ error: 'Payment reference must be text.' });
+      }
+      const cleanReference = typeof providerReference === 'string' ? providerReference.trim() || null : null;
 
       const result = await db.transaction(async (tx) => {
-        // Locking the customer serializes repayments with credit-limit checks and
-        // makes provider-reference retry detection safe for this customer.
+        // Lock the customer so concurrent repayments cannot both spend the same
+        // outstanding credit balance.
         const [cust] = await tx
           .select()
           .from(customers)
@@ -1213,8 +1219,32 @@ purchasingAndContactsRouter.post(
               eq(payments.paymentType, 'credit_repayment'),
               eq(payments.providerReference, cleanReference),
             ));
-          if (existingPayment) return { payment: existingPayment, deduplicated: true };
+          if (existingPayment) {
+            if (!isMatchingCreditRepayment(existingPayment, { amountCents: amtCents, method })) {
+              throw new Error('IDEMPOTENCY_REFERENCE_REUSED');
+            }
+            return { payment: existingPayment, deduplicated: true };
+          }
         }
+
+        const customerSales = await tx
+          .select({ balanceDue: sales.balanceDue })
+          .from(sales)
+          .where(and(eq(sales.tenantId, tenantId), eq(sales.customerId, cust.id)));
+        const settledRepayments = await tx
+          .select({ amount: payments.amount })
+          .from(payments)
+          .where(and(
+            eq(payments.tenantId, tenantId),
+            eq(payments.customerId, cust.id),
+            eq(payments.paymentType, 'credit_repayment'),
+            eq(payments.status, 'settled'),
+          ));
+        const outstandingCents = calculateOutstandingCreditCents(
+          customerSales.map((sale) => sale.balanceDue),
+          settledRepayments.map((payment) => payment.amount),
+        );
+        if (amtCents > outstandingCents) throw new Error('REPAYMENT_EXCEEDS_OUTSTANDING');
 
         const [pay] = await tx
           .insert(payments)
@@ -1225,7 +1255,7 @@ purchasingAndContactsRouter.post(
             amount: fromCents(amtCents),
             status: 'settled',
             paymentType: 'credit_repayment',
-            providerReference: cleanReference || null,
+            providerReference: cleanReference,
             createdBy: req.dbUser!.id,
           })
           .returning();
@@ -1250,6 +1280,8 @@ purchasingAndContactsRouter.post(
     } catch (err: unknown) {
       const message = (err as Error)?.message || '';
       if (message === 'CUSTOMER_NOT_FOUND') return res.status(404).json({ error: 'Customer not found.' });
+      if (message === 'REPAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Repayment exceeds the customer’s outstanding credit balance.' });
+      if (message === 'IDEMPOTENCY_REFERENCE_REUSED') return res.status(409).json({ error: 'This payment reference was already used with a different amount or payment method.' });
       console.error('Error recording customer payment:', err);
       res.status(500).json({ error: 'Failed to record customer payment.' });
     }
