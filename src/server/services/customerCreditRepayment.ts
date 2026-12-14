@@ -4,8 +4,8 @@ export function calculateOutstandingCreditCents(
   creditBalances: readonly (string | number | null | undefined)[],
   settledRepayments: readonly (string | number | null | undefined)[],
 ): number {
-  const creditIssuedCents = creditBalances.reduce((total, value) => total + toCents(value), 0);
-  const repaidCents = settledRepayments.reduce((total, value) => total + toCents(value), 0);
+  const creditIssuedCents = creditBalances.reduce<number>((total, value) => total + toCents(value), 0);
+  const repaidCents = settledRepayments.reduce<number>((total, value) => total + toCents(value), 0);
   return Math.max(0, creditIssuedCents - repaidCents);
 }
 
