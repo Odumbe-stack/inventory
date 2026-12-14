@@ -37,8 +37,8 @@ export function SignInScreen() {
     <main className="min-h-screen bg-white flex items-center justify-center px-5 py-10 sm:px-8">
       <section className="w-full max-w-[440px]">
         <div className="mb-8">
-          <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-xl bg-teal-700 text-lg font-bold text-white shadow-sm">
-            H
+          <div className="mb-5 inline-flex h-11 min-w-11 items-center justify-center rounded-xl bg-teal-700 px-3 text-sm font-bold tracking-wider text-white shadow-sm">
+            HIMS
           </div>
           <h1 className="font-display text-[30px] font-bold leading-tight tracking-tight text-slate-950 sm:text-[32px]">
             Sign in to your workspace
