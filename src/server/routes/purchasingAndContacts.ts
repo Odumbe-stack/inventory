@@ -1027,6 +1027,7 @@ purchasingAndContactsRouter.post(
             .select()
             .from(purchaseOrders)
             .where(and(eq(purchaseOrders.id, linkedPoId), eq(purchaseOrders.tenantId, tenantId)));
+          if (!po) throw new Error('PO_NOT_FOUND');
           const outstandingCents = Math.max(0, toCents(po.receivedAmount) - toCents(po.paidAmount));
           if (amtCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_OUTSTANDING');
         }
