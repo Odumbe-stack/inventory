@@ -38,7 +38,8 @@ before(async () => {
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
     if (url.hostname === 'pos-checkout-test.supabase.co' && url.pathname.endsWith('/auth/v1/user')) {
-      const authHeaders = new Headers(init?.headers);
+      const authHeaders = new Headers(input instanceof Request ? input.headers : undefined);
+      new Headers(init?.headers).forEach((value, key) => authHeaders.set(key, value));
       const bearer = authHeaders.get('authorization')?.replace(/^Bearer\\s+/i, '') || '';
       const identities: Record<string, { id: string; email: string; name: string }> = {
         'pos-checkout-no-permission-token': { id: noPosUid, email: 'staff-no-pos@pos-checkout.test', name: 'Staff Without POS Permission' },
