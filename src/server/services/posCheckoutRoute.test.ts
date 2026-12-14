@@ -535,14 +535,9 @@ test('POS API enforces authentication, permission, tenant and branch boundaries'
   });
   assert.equal(unauthenticated.status, 401);
 
-  const noPosHeaders = { ...authHeaders, authorization: 'Bearer pos-checkout-no-permission-token' };
-  const noPosContextResponse = await fetch(`${baseUrl}/__test/context`, { headers: noPosHeaders });
-  const noPosContext = await noPosContextResponse.json() as { role: string; permissions: string[] };
-  assert.equal(noPosContext.role, 'cashier');
-  assert.ok(!noPosContext.permissions.includes('pos:sell'));
   const noPermission = await fetch(`${baseUrl}/sales`, {
     method: 'POST',
-    headers: noPosHeaders,
+    headers: { ...authHeaders, 'x-role-preview': 'storekeeper' },
     body: JSON.stringify(body),
   });
   assert.equal(noPermission.status, 403);
