@@ -21,16 +21,21 @@ function pickFirstValidUrl(...candidates: Array<string | undefined>): string {
 function pickFirstValidKey(...candidates: Array<string | undefined>): string {
   for (const raw of candidates) {
     const trimmed = (raw || '').trim();
-    if (trimmed && !/\s/.test(trimmed) && !trimmed.includes('=')) return trimmed;
+    if (trimmed && !/\\s/.test(trimmed) && !trimmed.includes('=')) return trimmed;
   }
   return '';
 }
 
 const supabaseUrl = pickFirstValidUrl(process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL);
+
+// Token verification only needs a public anon/publishable key. Do not use the
+// service-role/secret key here: modern sb_secret_* keys are not valid API keys
+// for Auth's getUser endpoint and must remain reserved for server admin tasks.
 const supabaseKey = pickFirstValidKey(
-  process.env.SUPABASE_SERVICE_ROLE_KEY,
   process.env.SUPABASE_ANON_KEY,
-  process.env.VITE_SUPABASE_ANON_KEY
+  process.env.SUPABASE_PUBLISHABLE_KEY,
+  process.env.VITE_SUPABASE_ANON_KEY,
+  process.env.VITE_SUPABASE_PUBLISHABLE_KEY
 );
 
 let supabaseAdminClient: SupabaseClient | null = null;
@@ -43,7 +48,7 @@ if (supabaseUrl && supabaseKey) {
       },
     });
   } catch (err) {
-    console.warn('[AI Studio] Invalid Supabase admin configuration:', err);
+    console.warn('[AI Studio] Invalid Supabase auth verification configuration:', err);
     supabaseAdminClient = null;
   }
 }
