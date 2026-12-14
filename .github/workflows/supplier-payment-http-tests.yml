@@ -28,6 +28,7 @@ on:
       - test/pos-checkout-failure-atomicity
       - test/mpesa-failure-callback-security
       - test/pos-concurrent-checkout-stock
+      - test/noncash-refund-reconciliation
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
