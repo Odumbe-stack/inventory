@@ -54,7 +54,14 @@ const hasValidReportDateRange = (startDate: string, endDate: string): boolean =>
 reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContext, requirePermission('reports:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
-    const branchId = (req.query.branchId as string) || '';
+    const hasInvalidQueryValue = ['branchId', 'startDate', 'endDate'].some((key) => {
+      const value = req.query[key];
+      return value !== undefined && typeof value !== 'string';
+    });
+    if (hasInvalidQueryValue) {
+      return res.status(400).json({ error: 'branchId, startDate and endDate must each be supplied as a single string value.' });
+    }
+    const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : '';
     if (branchId && !canAccessBranch(req, branchId)) {
       return res.status(403).json({ error: 'You are not assigned to this branch.' });
     }
@@ -285,7 +292,14 @@ reportsAndAuditRouter.get(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenant!.id;
-      const branchId = (req.query.branchId as string) || '';
+      const hasInvalidQueryValue = ['branchId', 'startDate', 'endDate'].some((key) => {
+        const value = req.query[key];
+        return value !== undefined && typeof value !== 'string';
+      });
+      if (hasInvalidQueryValue) {
+        return res.status(400).json({ error: 'branchId, startDate and endDate must each be supplied as a single string value.' });
+      }
+      const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : '';
       if (branchId && !canAccessBranch(req, branchId)) {
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
