@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
@@ -491,6 +492,15 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
 
         let customerOutstandingCents = remainingSaleBalanceCents;
         if (freshSale.customerId) {
+          // Repayments and new credit sales lock this same customer row. Taking
+          // it here keeps the outstanding-credit snapshot consistent.
+          const [lockedCustomer] = await tx
+            .select({ id: customers.id })
+            .from(customers)
+            .where(and(eq(customers.id, freshSale.customerId), eq(customers.tenantId, tenantId)))
+            .for('update');
+          if (!lockedCustomer) return;
+
           const [custSales, custRepayments] = await Promise.all([
             tx
               .select({ balanceDue: sales.balanceDue })
@@ -1666,6 +1676,9 @@ posAndSalesRouter.post(
       if (!reason?.trim() || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ error: 'Return reason and at least one item are required.' });
       }
+      if (!['cash', 'mpesa', 'bank_transfer', 'credit_note'].includes(refundMethod)) {
+        return res.status(400).json({ error: 'Select a valid refund method.' });
+      }
 
       const createdReturn = await db.transaction(async (tx) => {
         const [sale] = await tx
@@ -1742,6 +1755,15 @@ posAndSalesRouter.post(
         const saleBalanceDueCents = Math.max(0, toCents(sale.balanceDue));
         let customerOutstandingCents = saleBalanceDueCents;
         if (saleBalanceDueCents > 0 && sale.customerId) {
+          // Serialize this credit-offset decision with concurrent credit sales
+          // and customer repayments for the same customer.
+          const [lockedCustomer] = await tx
+            .select({ id: customers.id })
+            .from(customers)
+            .where(and(eq(customers.id, sale.customerId), eq(customers.tenantId, tenantId)))
+            .for('update');
+          if (!lockedCustomer) throw new Error('CUSTOMER_NOT_FOUND');
+
           const [custSales, custRepayments] = await Promise.all([
             tx
               .select({ balanceDue: sales.balanceDue })
@@ -1771,7 +1793,7 @@ posAndSalesRouter.post(
         const totalRefundCents = Math.max(0, grossReturnValueCents - creditSettledCents);
         const nextBalanceDueCents = Math.max(0, saleBalanceDueCents - creditSettledCents);
 
-        const returnNumber = `RET-${Date.now().toString().slice(-6)}`;
+        const returnNumber = `RET-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
         const [ret] = await tx
           .insert(returns)
           .values({
