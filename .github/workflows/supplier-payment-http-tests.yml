@@ -19,6 +19,7 @@ on:
       - 'src/server/services/customerCreditRepaymentRoute.test.ts'
       - 'src/server/services/quotationFinalizeRoute.test.ts'
       - 'src/server/services/expenseDrawerRoute.test.ts'
+      - 'src/server/services/cashierShiftLifecycleRoute.test.ts'
       - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
@@ -43,6 +44,7 @@ on:
       - test/customer-credit-repayment-route
       - test/quotation-finalization-transaction
       - test/expense-drawer-integrity
+      - test/cashier-shift-lifecycle
     paths:
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
