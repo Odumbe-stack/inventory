@@ -39,6 +39,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
   // New staff form
   const [staffEmail, setStaffEmail] = useState('');
   const [staffName, setStaffName] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
   const [staffRole, setStaffRole] = useState('cashier');
   const [staffBranchIds, setStaffBranchIds] = useState<string[]>([]);
   const [permissionDrafts, setPermissionDrafts] = useState<Record<string, string[]>>({});
@@ -129,6 +130,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
         body: JSON.stringify({
           email: staffEmail,
           displayName: staffName,
+          password: staffPassword,
           role: staffRole,
           branchIds: ['owner', 'manager'].includes(staffRole) ? [] : staffBranchIds,
           defaultBranchId: staffBranchIds[0] || null,
@@ -136,9 +138,10 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
           authorizeRegisterManage: staffAllowRegister,
         }),
       });
-      showToast('Staff member added with role permissions.');
+      showToast('Staff account created. Share the initial password securely and ask the staff member to change it.');
       setStaffEmail('');
       setStaffName('');
+      setStaffPassword('');
       setStaffAllowSaleEdit(false);
       setStaffAllowRegister(false);
       setStaffBranchIds(branches[0]?.id ? [branches[0].id] : []);
@@ -609,7 +612,7 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Google Account Email</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Staff Email</label>
               <input
                 type="email"
                 required
@@ -618,6 +621,20 @@ export function AdminView({ initialTab = 'users' }: { initialTab?: 'users' | 'se
                 placeholder="staff@company.co.ke"
                 className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Initial Password</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                value={staffPassword}
+                onChange={(e) => setStaffPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+              />
+              <p className="mt-1 text-[10px] text-slate-500">Give this password to the staff member privately. They can change it after signing in.</p>
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Role</label>
