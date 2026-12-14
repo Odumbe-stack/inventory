@@ -279,6 +279,7 @@ test('insufficient stock rejects checkout without creating sale, payment, moveme
   const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
   const beforeSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
+  const beforeMovements = await pool.query('SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1', [tenantId]);
   const response = await fetch(`${baseUrl}/sales`, {
     method: 'POST',
     headers: { ...authHeaders, 'idempotency-key': key },
@@ -295,11 +296,11 @@ test('insufficient stock rejects checkout without creating sale, payment, moveme
   const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
   const afterSales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1', [tenantId]);
-  const movements = await pool.query('SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1 AND movement_type = \'sale\' AND reason LIKE $2', [tenantId, '%POS-TEST-001%']);
+  const afterMovements = await pool.query('SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1', [tenantId]);
   assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
   assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
   assert.equal(afterSales.rows[0].count, beforeSales.rows[0].count);
-  assert.equal(movements.rows[0].count, 0);
+  assert.equal(afterMovements.rows[0].count, beforeMovements.rows[0].count);
 });
 
 test('underpaid checkout is rejected without changing stock or cash drawer totals', async () => {
