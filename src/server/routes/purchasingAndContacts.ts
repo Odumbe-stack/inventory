@@ -1356,6 +1356,46 @@ purchasingAndContactsRouter.post(
       }
 
       const created = await db.transaction(async (tx) => {
+        // Cash expenses are paid out of the active cashier drawer. Keep the
+        // expense record and drawer totals in one transaction.
+        if (paymentMethod === 'cash') {
+          const [shift] = await tx
+            .select()
+            .from(cashierShifts)
+            .where(and(
+              eq(cashierShifts.tenantId, tenantId),
+              eq(cashierShifts.branchId, branchId),
+              eq(cashierShifts.cashierUserId, req.dbUser!.id),
+              eq(cashierShifts.status, 'open'),
+            ))
+            .orderBy(desc(cashierShifts.openedAt))
+            .limit(1)
+            .for('update');
+          if (!shift) throw new Error('NO_OPEN_SHIFT');
+
+          const nextPaidOutsCents = toCents(shift.paidOutsTotal) + amtCents;
+          const nextExpectedCents =
+            toCents(shift.openingFloat) +
+            toCents(shift.cashSalesTotal) -
+            toCents(shift.cashRefundsTotal) -
+            nextPaidOutsCents;
+          if (!Number.isSafeInteger(nextExpectedCents) || nextExpectedCents < 0) {
+            throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+          }
+          const nextVariance =
+            shift.countedCash !== null
+              ? fromCents(toCents(shift.countedCash) - nextExpectedCents)
+              : shift.variance;
+          await tx
+            .update(cashierShifts)
+            .set({
+              paidOutsTotal: fromCents(nextPaidOutsCents),
+              expectedCash: fromCents(nextExpectedCents),
+              variance: nextVariance,
+            })
+            .where(eq(cashierShifts.id, shift.id));
+        }
+
         const [expense] = await tx
           .insert(expenses)
           .values({
@@ -1388,6 +1428,9 @@ purchasingAndContactsRouter.post(
 
       res.status(201).json({ data: created });
     } catch (err) {
+      const message = (err as Error)?.message || '';
+      if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open your cash register for this branch before recording a cash expense.' });
+      if (message === 'SHIFT_DRAWER_TOTALS_INVALID') return res.status(409).json({ error: 'The active cash drawer totals are invalid. Contact your supervisor.' });
       console.error('Error creating expense:', err);
       res.status(500).json({ error: 'Failed to record expense.' });
     }
