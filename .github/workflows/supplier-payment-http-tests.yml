@@ -38,6 +38,7 @@ on:
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - 'src/server/services/salesReturnRoute.test.ts'
       - 'src/server/services/posCheckoutRoute.test.ts'
+      - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
