@@ -958,10 +958,19 @@ purchasingAndContactsRouter.post(
     try {
       const tenantId = req.tenant!.id;
       const { supplierId, purchaseOrderId, amount, method = 'bank_transfer', reference, notes } = req.body;
+      const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
+      const allowedPaymentMethods = new Set(['cash', 'mpesa', 'bank_transfer', 'cheque']);
 
-      if (!supplierId || amtCents <= 0) {
-        return res.status(400).json({ error: 'Supplier and positive payment amount are required.' });
+      if (
+        typeof supplierId !== 'string' || !UUID_REGEX.test(supplierId)
+        || (purchaseOrderId !== undefined && purchaseOrderId !== null && (typeof purchaseOrderId !== 'string' || !UUID_REGEX.test(purchaseOrderId)))
+        || !Number.isFinite(parsedAmount) || !Number.isSafeInteger(amtCents) || amtCents <= 0
+        || typeof method !== 'string' || !allowedPaymentMethods.has(method)
+        || (reference !== undefined && reference !== null && typeof reference !== 'string')
+        || (notes !== undefined && notes !== null && typeof notes !== 'string')
+      ) {
+        return res.status(400).json({ error: 'Provide a valid supplier, positive payment amount, supported payment method, and valid optional reference/notes.' });
       }
 
       const [sup] = await db
