@@ -165,6 +165,18 @@ test('supplier payment integrity: partial balances, limits, supplier ownership, 
         /INVALID_METHOD/,
       );
     }
+    {
+      const key = randomUUID();
+      const input = { tenantId: 'tenant-a', supplierId: 'supplier-a', orderId: 1, amount: '3.00', method: 'cash', key };
+      const results = await Promise.all([submit(input), submit(input), submit(input)]);
+      assert.equal(results.filter((result) => !result.duplicate).length, 1);
+      assert.equal(results.filter((result) => result.duplicate).length, 2);
+      const count = await pool.query(`SELECT COUNT(*)::int AS count FROM "${paymentTable}" WHERE tenant_id = 'tenant-a' AND idempotency_key = $1`, [key]);
+      const order = await pool.query(`SELECT paid_amount FROM "${orderTable}" WHERE tenant_id = 'tenant-a' AND id = 1`);
+      assert.equal(count.rows[0].count, 1);
+      assert.equal(order.rows[0].paid_amount, '68.00');
+    }
+
   } finally {
     await pool.query(`DROP TABLE IF EXISTS "${paymentTable}"`);
     await pool.query(`DROP TABLE IF EXISTS "${orderTable}"`);
