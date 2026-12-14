@@ -21,6 +21,11 @@ on:
       - 'src/server/services/expenseDrawerRoute.test.ts'
       - 'src/server/services/cashierShiftLifecycleRoute.test.ts'
       - 'src/server/services/reportsInventoryProfitRoute.test.ts'
+      - 'src/server/services/adminSqlConsoleGuardRoute.test.ts'
+      - 'src/server/services/productionSecurityHeaders.test.ts'
+      - 'src/server/securityHeaders.ts'
+      - 'server.ts'
+      - 'api/index.ts'
       - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
@@ -47,6 +52,7 @@ on:
       - test/expense-drawer-integrity
       - test/cashier-shift-lifecycle
       - test/reports-inventory-profit-integrity
+      - release/phase4-security-hardening
     paths:
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
@@ -59,6 +65,12 @@ on:
       - 'src/server/services/reportsInventoryProfitRoute.test.ts'
       - 'src/db/**'
       - '.github/workflows/supplier-payment-http-tests.yml'
+      - 'src/server/services/adminSqlConsoleGuardRoute.test.ts'
+      - 'src/server/services/productionSecurityHeaders.test.ts'
+      - 'src/server/securityHeaders.ts'
+      - 'server.ts'
+      - 'api/index.ts'
+      - '.github/workflows/mpesa-allocation-tests.yml'
 
 jobs:
   phase-4-integration:

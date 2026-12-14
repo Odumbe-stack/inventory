@@ -11,6 +11,7 @@ import { purchasingAndContactsRouter } from './src/server/routes/purchasingAndCo
 import { quotationsRouter } from './src/server/routes/quotations.ts';
 import { reportsAndAuditRouter } from './src/server/routes/reportsAndAudit.ts';
 import { mpesaRouter } from './src/server/routes/mpesa.ts';
+import { securityHeaders } from './src/server/securityHeaders.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,11 +23,7 @@ app.set('trust proxy', true);
 app.use(express.json({ limit: '2mb' }));
 
 // Security headers
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  next();
-});
+app.use(securityHeaders);
 
 // Versioned REST API (/api/v1)
 app.get('/api/v1/health', async (_req, res) => {
