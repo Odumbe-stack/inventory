@@ -1124,39 +1124,68 @@ purchasingAndContactsRouter.post(
       const { amount, method = 'mpesa', providerReference } = req.body;
       const amtCents = toCents(amount);
       if (amtCents <= 0) return res.status(400).json({ error: 'Payment amount must be positive.' });
+      if (!['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) {
+        return res.status(400).json({ error: 'Select a valid repayment method.' });
+      }
+      const cleanReference = typeof providerReference === 'string' ? providerReference.trim() : null;
 
-      const [cust] = await db
-        .select()
-        .from(customers)
-        .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)));
-      if (!cust) return res.status(404).json({ error: 'Customer not found.' });
+      const result = await db.transaction(async (tx) => {
+        // Locking the customer serializes repayments with credit-limit checks and
+        // makes provider-reference retry detection safe for this customer.
+        const [cust] = await tx
+          .select()
+          .from(customers)
+          .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
+          .for('update');
+        if (!cust) throw new Error('CUSTOMER_NOT_FOUND');
 
-      const [pay] = await db
-        .insert(payments)
-        .values({
+        if (cleanReference) {
+          const [existingPayment] = await tx
+            .select()
+            .from(payments)
+            .where(and(
+              eq(payments.tenantId, tenantId),
+              eq(payments.customerId, cust.id),
+              eq(payments.paymentType, 'credit_repayment'),
+              eq(payments.providerReference, cleanReference),
+            ));
+          if (existingPayment) return { payment: existingPayment, deduplicated: true };
+        }
+
+        const [pay] = await tx
+          .insert(payments)
+          .values({
+            tenantId,
+            customerId: cust.id,
+            method,
+            amount: fromCents(amtCents),
+            status: 'settled',
+            paymentType: 'credit_repayment',
+            providerReference: cleanReference || null,
+            createdBy: req.dbUser!.id,
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
-          customerId: cust.id,
-          method,
-          amount: fromCents(amtCents),
-          status: 'settled',
-          paymentType: 'credit_repayment',
-          providerReference: providerReference?.trim() || null,
-          createdBy: req.dbUser!.id,
-        })
-        .returning();
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'CUSTOMER_CREDIT_REPAYMENT',
+          entityType: 'customer',
+          entityId: cust.id,
+          summary: { customer: cust.name, amount: pay.amount, method, providerReference: cleanReference },
+        });
 
-      await db.insert(auditLogs).values({
-        tenantId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'CUSTOMER_CREDIT_REPAYMENT',
-        entityType: 'customer',
-        entityId: cust.id,
-        summary: { customer: cust.name, amount: pay.amount, method },
+        return { payment: pay, deduplicated: false };
       });
 
-      res.status(201).json({ data: pay });
-    } catch (err) {
+      res.status(result.deduplicated ? 200 : 201).json({
+        data: result.payment,
+        deduplicated: result.deduplicated,
+      });
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'CUSTOMER_NOT_FOUND') return res.status(404).json({ error: 'Customer not found.' });
       console.error('Error recording customer payment:', err);
       res.status(500).json({ error: 'Failed to record customer payment.' });
     }
