@@ -1236,9 +1236,23 @@ purchasingAndContactsRouter.post(
       const tenantId = req.tenant!.id;
       const { branchId, category, payee, amount, paymentMethod = 'cash', expenseDate, description, attachmentRef } = req.body;
       const amtCents = toCents(amount);
+      const validPaymentMethods = ['cash', 'mpesa', 'bank_transfer'];
+      const parsedExpenseDate = typeof expenseDate === 'string' ? new Date(`${expenseDate}T00:00:00.000Z`) : null;
+      const validExpenseDate = !!parsedExpenseDate
+        && !Number.isNaN(parsedExpenseDate.getTime())
+        && parsedExpenseDate.toISOString().slice(0, 10) === expenseDate;
 
-      if (!branchId || !category?.trim() || !payee?.trim() || amtCents <= 0 || !expenseDate) {
-        return res.status(400).json({ error: 'Branch, category, payee, positive amount, and date are required.' });
+      if (
+        typeof branchId !== 'string' || !branchId
+        || typeof category !== 'string' || !category.trim()
+        || typeof payee !== 'string' || !payee.trim()
+        || !Number.isSafeInteger(amtCents) || amtCents <= 0
+        || !validExpenseDate
+        || typeof paymentMethod !== 'string' || !validPaymentMethods.includes(paymentMethod)
+        || (description !== undefined && description !== null && typeof description !== 'string')
+        || (attachmentRef !== undefined && attachmentRef !== null && typeof attachmentRef !== 'string')
+      ) {
+        return res.status(400).json({ error: 'Provide a branch, category, payee, positive valid amount, supported payment method, and valid expense date.' });
       }
 
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
