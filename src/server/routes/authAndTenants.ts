@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createClient } from '@supabase/supabase-js';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
@@ -532,10 +533,21 @@ authAndTenantsRouter.post(
   requirePermission('admin:users'),
   async (req: AuthRequest, res) => {
     try {
-      const { email, displayName, role, defaultBranchId, branchIds, permissions, authorizeSaleEdit, authorizeRegisterManage } = req.body;
-      if (!email || !displayName || !role) {
-        return res.status(400).json({ error: 'Email, display name, and role are required.' });
+      const { email, displayName, password, role, defaultBranchId, branchIds, permissions, authorizeSaleEdit, authorizeRegisterManage } = req.body;
+      if (!email || !displayName || !role || typeof password !== 'string') {
+        return res.status(400).json({ error: 'Email, display name, role, and an initial password are required.' });
       }
+      if (password.length < 8 || password.length > 128) {
+        return res.status(400).json({ error: 'Initial password must be between 8 and 128 characters.' });
+      }
+      const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+      const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || '').trim();
+      if (!supabaseUrl || !serviceRoleKey) {
+        return res.status(503).json({ error: 'Secure staff account provisioning is not configured. Contact the system administrator.' });
+      }
+      const authAdmin = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+      });
       if (!(role in ROLE_PERMISSIONS)) {
         return res.status(400).json({ error: 'Invalid role specified.' });
       }
@@ -619,20 +631,39 @@ authAndTenantsRouter.post(
         rolePerms = [...rolePerms, 'shifts:manage'];
       }
 
-      const [created] = await db
-        .insert(tenantUsers)
-        .values({
-          tenantId: req.tenant!.id,
-          email: email.trim().toLowerCase(),
-          displayName: displayName.trim(),
-          role,
-          defaultBranchId: selectedDefaultBranchId,
-          permissions: rolePerms,
-          permissionsInitialized: true,
-          branchAssignmentsInitialized: true,
-          status: 'active',
-        })
-        .returning();
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const { data: authCreated, error: authCreateError } = await authAdmin.auth.admin.createUser({
+        email: normalizedEmail,
+        password,
+        email_confirm: true,
+        user_metadata: { full_name: displayName.trim() },
+      });
+      if (authCreateError || !authCreated.user) {
+        console.error('Supabase Auth staff provisioning failed:', authCreateError?.message);
+        return res.status(400).json({ error: authCreateError?.message || 'Unable to create staff login.' });
+      }
+
+      let created: typeof tenantUsers.$inferSelect;
+      try {
+        const [row] = await db
+          .insert(tenantUsers)
+          .values({
+            tenantId: req.tenant!.id,
+            email: normalizedEmail,
+            displayName: displayName.trim(),
+            role,
+            defaultBranchId: selectedDefaultBranchId,
+            permissions: rolePerms,
+            permissionsInitialized: true,
+            branchAssignmentsInitialized: true,
+            status: 'active',
+          })
+          .returning();
+        created = row;
+      } catch (databaseError) {
+        await authAdmin.auth.admin.deleteUser(authCreated.user.id);
+        throw databaseError;
+      }
 
       if (assignedBranchIds.length > 0) {
         await db.insert(tenantUserBranches).values(

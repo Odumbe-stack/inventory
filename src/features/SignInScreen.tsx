@@ -2,10 +2,24 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 export function SignInScreen() {
-  const { supabaseConfigured, signInWithEmail, authError } = useAuth();
+  const { supabaseConfigured, signInWithEmail, sendPasswordReset, authError } = useAuth();
+  const [resetRequested, setResetRequested] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  const handlePasswordReset = async () => {
+    if (!email.trim()) return;
+    setSubmitting(true);
+    try {
+      await sendPasswordReset(email);
+      setResetRequested(true);
+    } catch (error) {
+      window.alert((error as Error).message || 'Unable to send password reset email.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,6 +100,12 @@ export function SignInScreen() {
             />
           </div>
 
+          <div className="text-right -mt-2">
+            <button type="button" onClick={handlePasswordReset} disabled={!email.trim() || submitting} className="text-xs font-medium text-teal-700 hover:text-teal-900 disabled:opacity-40">
+              Forgot password?
+            </button>
+          </div>
+          {resetRequested && <p role="status" className="text-xs text-emerald-700">If an account exists for that email, a password reset link has been sent.</p>}
           <button
             type="submit"
             disabled={submitting || !supabaseConfigured}

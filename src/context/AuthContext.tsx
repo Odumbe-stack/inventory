@@ -28,6 +28,8 @@ interface AuthContextValue {
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  updatePassword: (password: string) => Promise<void>;
   signUpWithEmail: (
     email: string,
     password: string,
@@ -284,6 +286,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const sendPasswordReset = async (email: string) => {
+    const client = getSupabaseClient() || (await initSupabaseClient());
+    if (!client) throw new Error('Supabase Auth is not configured.');
+    const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin,
+    });
+    if (error) throw error;
+  };
+
+  const updatePassword = async (password: string) => {
+    const client = getSupabaseClient() || (await initSupabaseClient());
+    if (!client) throw new Error('Supabase Auth is not configured.');
+    const { error } = await client.auth.updateUser({ password });
+    if (error) throw error;
+  };
+
   const signUpWithEmail = async (
     email: string,
     password: string,
@@ -367,6 +385,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authError,
         signInWithGoogle,
         signInWithEmail,
+        sendPasswordReset,
+        updatePassword,
         signUpWithEmail,
         signOut,
         refreshSession,
