@@ -251,19 +251,20 @@ posAndSalesRouter.post(
           throw new Error('SHIFT_NOT_OWNER');
         }
 
-        const currentExpectedCents = Math.max(
-          0,
+        const currentExpectedCents =
           toCents(shift.openingFloat) +
-            toCents(shift.cashSalesTotal) -
-            toCents(shift.cashRefundsTotal) -
-            toCents(shift.paidOutsTotal)
-        );
+          toCents(shift.cashSalesTotal) -
+          toCents(shift.cashRefundsTotal) -
+          toCents(shift.paidOutsTotal);
+        if (!Number.isSafeInteger(currentExpectedCents) || currentExpectedCents < 0) {
+          throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+        }
         if (amtCents > currentExpectedCents) {
           throw new Error(`INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpectedCents)}`);
         }
 
         const nextPaidOuts = toCents(shift.paidOutsTotal) + amtCents;
-        const nextExpected = Math.max(0, currentExpectedCents - amtCents);
+        const nextExpected = currentExpectedCents - amtCents;
 
         const [saved] = await tx
           .update(cashierShifts)
@@ -301,6 +302,9 @@ posAndSalesRouter.post(
         return res.status(403).json({
           error: 'Only the assigned user who opened this register can record a drawer paid-out.',
         });
+      }
+      if (msg === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before recording a paid-out.' });
       }
       if (msg.startsWith('INSUFFICIENT_DRAWER_CASH:')) {
         const avail = msg.split(':')[1] || '0.00';
@@ -1972,20 +1976,21 @@ posAndSalesRouter.post(
               )
               .for('update');
             if (openShift) {
-              const currentExpected = Math.max(
-                0,
+              const currentExpected =
                 toCents(openShift.openingFloat) +
-                  toCents(openShift.cashSalesTotal) -
-                  toCents(openShift.cashRefundsTotal) -
-                  toCents(openShift.paidOutsTotal)
-              );
+                toCents(openShift.cashSalesTotal) -
+                toCents(openShift.cashRefundsTotal) -
+                toCents(openShift.paidOutsTotal);
+              if (!Number.isSafeInteger(currentExpected) || currentExpected < 0) {
+                throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+              }
               if (totalRefundCents > currentExpected) {
                 throw new Error(
                   `INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpected)}:${fromCents(totalRefundCents)}`
                 );
               }
               const nextRefunds = toCents(openShift.cashRefundsTotal) + totalRefundCents;
-              const nextExpected = Math.max(0, currentExpected - totalRefundCents);
+              const nextExpected = currentExpected - totalRefundCents;
               await tx
                 .update(cashierShifts)
                 .set({
@@ -2042,6 +2047,9 @@ posAndSalesRouter.post(
         return res.status(422).json({
           error: `Insufficient cash in the active drawer (available: ${avail}) for a ${needed} cash refund. A cash drawer cannot go negative — use M-Pesa, Bank Transfer, or Credit Note instead.`,
         });
+      }
+      if (msg === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before processing a cash refund.' });
       }
       console.error('Error processing return:', err);
       res.status(500).json({ error: 'Failed to process return.' });
