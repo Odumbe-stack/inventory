@@ -1113,10 +1113,11 @@ purchasingAndContactsRouter.get('/customers', requireAuth, requireTenantContext,
       .orderBy(customers.name);
 
     const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
+    // Invoice-linked repayments already reduce sales.balance_due; only legacy unallocated rows reduce the account balance.
     const allRepayments = await db
       .select()
       .from(payments)
-      .where(and(eq(payments.tenantId, tenantId), eq(payments.paymentType, 'credit_repayment'), eq(payments.status, 'settled')));
+      .where(and(eq(payments.tenantId, tenantId), eq(payments.paymentType, 'credit_repayment'), eq(payments.status, 'settled'), isNull(payments.saleId)));
 
     const enriched = custRows.map((c) => {
       const custSales = allSales.filter((s) => s.customerId === c.id);
@@ -1177,113 +1178,73 @@ purchasingAndContactsRouter.post(
   }
 );
 
-purchasingAndContactsRouter.post(
-  '/customers/:id/payments',
-  requireAuth,
-  requireTenantContext,
-  requirePermission('customers:credit'),
+purchasingAndContactsRouter.get(
+  '/customers/:id/credit-invoices',
+  requireAuth, requireTenantContext, requirePermission('customers:credit'),
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenant!.id;
       const customerId = req.params.id;
-      const { amount, method = 'mpesa', providerReference } = req.body;
+      const [customer] = await db.select({ id: customers.id }).from(customers).where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)));
+      if (!customer) return res.status(404).json({ error: 'Customer not found.' });
+      const rows = await db.select({ id: sales.id, receiptNumber: sales.receiptNumber, status: sales.status, grandTotal: sales.grandTotal, paidTotal: sales.paidTotal, balanceDue: sales.balanceDue, createdAt: sales.createdAt, branchId: sales.branchId }).from(sales).where(and(eq(sales.tenantId, tenantId), eq(sales.customerId, customerId))).orderBy(desc(sales.createdAt));
+      res.json({ data: rows.filter((row) => toCents(row.balanceDue) > 0 && canAccessBranch(req, row.branchId)).map(({ branchId: _branchId, ...row }) => row) });
+    } catch (err) {
+      console.error('Error listing customer credit invoices:', err);
+      res.status(500).json({ error: 'Failed to load customer credit invoices.' });
+    }
+  }
+);
+purchasingAndContactsRouter.post(
+  '/customers/:id/payments',
+  requireAuth, requireTenantContext, requirePermission('customers:credit'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const customerId = req.params.id;
+      const { amount, method = 'mpesa', providerReference, saleId } = req.body;
       const amtCents = toCents(amount);
-      if (!Number.isSafeInteger(amtCents) || amtCents <= 0) {
-        return res.status(400).json({ error: 'Payment amount must be a positive valid amount.' });
-      }
-      if (typeof method !== 'string' || !['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) {
-        return res.status(400).json({ error: 'Select a valid repayment method.' });
-      }
-      if (providerReference !== undefined && providerReference !== null && typeof providerReference !== 'string') {
-        return res.status(400).json({ error: 'Payment reference must be text.' });
-      }
+      if (!Number.isSafeInteger(amtCents) || amtCents <= 0) return res.status(400).json({ error: 'Payment amount must be a positive valid amount.' });
+      if (typeof saleId !== 'string' || !saleId.trim()) return res.status(400).json({ error: 'Select the invoice receiving this repayment.' });
+      if (typeof method !== 'string' || !['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) return res.status(400).json({ error: 'Select a valid repayment method.' });
+      if (providerReference !== undefined && providerReference !== null && typeof providerReference !== 'string') return res.status(400).json({ error: 'Payment reference must be text.' });
       const cleanReference = typeof providerReference === 'string' ? providerReference.trim() || null : null;
-
       const result = await db.transaction(async (tx) => {
-        // Lock the customer so concurrent repayments cannot both spend the same
-        // outstanding credit balance.
-        const [cust] = await tx
-          .select()
-          .from(customers)
-          .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
-          .for('update');
+        // Lock invoice first, then customer, matching the sale-return flow.
+        const [invoice] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId), eq(sales.customerId, customerId))).for('update');
+        if (!invoice || !canAccessBranch(req, invoice.branchId)) throw new Error('CREDIT_INVOICE_NOT_FOUND');
+        const [cust] = await tx.select().from(customers).where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).for('update');
         if (!cust) throw new Error('CUSTOMER_NOT_FOUND');
-
         if (cleanReference) {
-          const [existingPayment] = await tx
-            .select()
-            .from(payments)
-            .where(and(
-              eq(payments.tenantId, tenantId),
-              eq(payments.customerId, cust.id),
-              eq(payments.paymentType, 'credit_repayment'),
-              eq(payments.providerReference, cleanReference),
-            ));
+          const [existingPayment] = await tx.select().from(payments).where(and(eq(payments.tenantId, tenantId), eq(payments.customerId, cust.id), eq(payments.paymentType, 'credit_repayment'), eq(payments.providerReference, cleanReference)));
           if (existingPayment) {
-            if (!isMatchingCreditRepayment(existingPayment, { amountCents: amtCents, method })) {
-              throw new Error('IDEMPOTENCY_REFERENCE_REUSED');
-            }
-            return { payment: existingPayment, deduplicated: true };
+            if (!isMatchingCreditRepayment(existingPayment, { amountCents: amtCents, method }) || existingPayment.saleId !== invoice.id) throw new Error('IDEMPOTENCY_REFERENCE_REUSED');
+            return { payment: existingPayment, deduplicated: true, invoice: null };
           }
         }
-
-        const customerSales = await tx
-          .select({ balanceDue: sales.balanceDue })
-          .from(sales)
-          .where(and(eq(sales.tenantId, tenantId), eq(sales.customerId, cust.id)));
-        const settledRepayments = await tx
-          .select({ amount: payments.amount })
-          .from(payments)
-          .where(and(
-            eq(payments.tenantId, tenantId),
-            eq(payments.customerId, cust.id),
-            eq(payments.paymentType, 'credit_repayment'),
-            eq(payments.status, 'settled'),
-          ));
-        const outstandingCents = calculateOutstandingCreditCents(
-          customerSales.map((sale) => sale.balanceDue),
-          settledRepayments.map((payment) => payment.amount),
-        );
+        const invoiceDueCents = Math.max(0, toCents(invoice.balanceDue));
+        if (amtCents > invoiceDueCents) throw new Error('REPAYMENT_EXCEEDS_INVOICE_BALANCE');
+        const [customerSales, unallocatedRepayments] = await Promise.all([
+          tx.select({ balanceDue: sales.balanceDue }).from(sales).where(and(eq(sales.tenantId, tenantId), eq(sales.customerId, cust.id))),
+          tx.select({ amount: payments.amount }).from(payments).where(and(eq(payments.tenantId, tenantId), eq(payments.customerId, cust.id), eq(payments.paymentType, 'credit_repayment'), eq(payments.status, 'settled'), isNull(payments.saleId))),
+        ]);
+        const outstandingCents = calculateOutstandingCreditCents(customerSales.map((row) => row.balanceDue), unallocatedRepayments.map((row) => row.amount));
         if (amtCents > outstandingCents) throw new Error('REPAYMENT_EXCEEDS_OUTSTANDING');
-
-        const [pay] = await tx
-          .insert(payments)
-          .values({
-            tenantId,
-            customerId: cust.id,
-            method,
-            amount: fromCents(amtCents),
-            status: 'settled',
-            paymentType: 'credit_repayment',
-            providerReference: cleanReference,
-            createdBy: req.dbUser!.id,
-          })
-          .returning();
-
-        await tx.insert(auditLogs).values({
-          tenantId,
-          actorUserId: req.dbUser!.id,
-          actorEmail: req.dbUser!.email,
-          action: 'CUSTOMER_CREDIT_REPAYMENT',
-          entityType: 'customer',
-          entityId: cust.id,
-          summary: { customer: cust.name, amount: pay.amount, method, providerReference: cleanReference },
-        });
-
-        return { payment: pay, deduplicated: false };
+        const [pay] = await tx.insert(payments).values({ tenantId, customerId: cust.id, saleId: invoice.id, method, amount: fromCents(amtCents), status: 'settled', paymentType: 'credit_repayment', providerReference: cleanReference, createdBy: req.dbUser!.id }).returning();
+        const [updatedInvoice] = await tx.update(sales).set({ paidTotal: fromCents(toCents(invoice.paidTotal) + amtCents), balanceDue: fromCents(invoiceDueCents - amtCents) }).where(and(eq(sales.id, invoice.id), eq(sales.tenantId, tenantId))).returning({ paidTotal: sales.paidTotal, balanceDue: sales.balanceDue });
+        await tx.insert(auditLogs).values({ tenantId, actorUserId: req.dbUser!.id, actorEmail: req.dbUser!.email, action: 'CUSTOMER_CREDIT_REPAYMENT', entityType: 'sale', entityId: invoice.id, summary: { customer: cust.name, receiptNumber: invoice.receiptNumber, amount: pay.amount, method, providerReference: cleanReference, paidTotalAfter: updatedInvoice?.paidTotal, balanceDueAfter: updatedInvoice?.balanceDue } });
+        return { payment: pay, deduplicated: false, invoice: updatedInvoice };
       });
-
-      res.status(result.deduplicated ? 200 : 201).json({
-        data: result.payment,
-        deduplicated: result.deduplicated,
-      });
+      res.status(result.deduplicated ? 200 : 201).json({ data: result.payment, invoice: result.invoice, deduplicated: result.deduplicated });
     } catch (err: unknown) {
       const message = (err as Error)?.message || '';
       if (message === 'CUSTOMER_NOT_FOUND') return res.status(404).json({ error: 'Customer not found.' });
+      if (message === 'CREDIT_INVOICE_NOT_FOUND') return res.status(404).json({ error: 'Credit invoice not found.' });
+      if (message === 'REPAYMENT_EXCEEDS_INVOICE_BALANCE') return res.status(422).json({ error: 'Repayment exceeds this invoice’s outstanding balance.' });
       if (message === 'REPAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Repayment exceeds the customer’s outstanding credit balance.' });
-      if (message === 'IDEMPOTENCY_REFERENCE_REUSED') return res.status(409).json({ error: 'This payment reference was already used with a different amount or payment method.' });
+      if (message === 'IDEMPOTENCY_REFERENCE_REUSED') return res.status(409).json({ error: 'This payment reference was already used with a different invoice, amount or payment method.' });
       console.error('Error recording customer payment:', err);
-      res.status(500).json({ error: 'Failed to record customer payment.' });
+      res.status(500).json({ error: 'Failed to record payment against invoice.' });
     }
   }
 );
