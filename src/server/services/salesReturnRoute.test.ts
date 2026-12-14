@@ -341,3 +341,64 @@ test('cash refund is rejected when drawer funds are insufficient and leaves no p
   assert.equal(Number(shift.rows[0].cash_refunds_total), 0);
   assert.equal(Number(shift.rows[0].expected_cash), 20);
 });
+
+
+test('M-Pesa and bank-transfer refunds are recorded without changing cash drawer totals', async () => {
+  const cases = [
+    {
+      saleId: 'a6777777-6777-4777-8777-777777777777',
+      itemId: 'e6777777-6777-4777-8777-777777777777',
+      receipt: 'RET-MPESA-REFUND-001',
+      tender: 'mpesa',
+      refund: 'mpesa',
+    },
+    {
+      saleId: 'a6888888-6888-4888-8888-888888888888',
+      itemId: 'e6888888-6888-4888-8888-888888888888',
+      receipt: 'RET-BANK-REFUND-001',
+      tender: 'bank_transfer',
+      refund: 'bank_transfer',
+    },
+  ];
+  const beforeShift = await pool.query(
+    'SELECT opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash FROM cashier_shifts WHERE id = $1',
+    [refundShiftId],
+  );
+
+  for (const entry of cases) {
+    await pool.query(
+      "INSERT INTO sales (id, tenant_id, branch_id, receipt_number, status, subtotal, discount_total, tax_total, grand_total, paid_total, balance_due, change_given) VALUES ($1, $2, $3, $4, 'completed', '100.00', '0.00', '0.00', '100.00', '100.00', '0.00', '0.00')",
+      [entry.saleId, tenantId, branchId, entry.receipt],
+    );
+    await pool.query(
+      "INSERT INTO sale_items (id, tenant_id, sale_id, product_id, unit_id, product_name, unit_name, quantity, base_quantity, unit_price, cost_snapshot, discount, tax_amount, line_total) VALUES ($1, $2, $3, $4, $5, 'Refund Tender Test Product', 'Each', '1.000', '1.000', '100.00', '50.00', '0.00', '0.00', '100.00')",
+      [entry.itemId, tenantId, entry.saleId, sellableProductId, unitId],
+    );
+    await pool.query(
+      "INSERT INTO payments (tenant_id, sale_id, method, amount, status, payment_type, created_by) VALUES ($1, $2, $3, '100.00', 'settled', 'sale_payment', $4)",
+      [tenantId, entry.saleId, entry.tender, ownerDbId],
+    );
+
+    const response = await processReturn(entry.saleId, [
+      { saleItemId: entry.itemId, quantity: '1', condition: 'sellable' },
+    ], entry.refund);
+    assert.equal(response.status, 201);
+    const body = await response.json() as { data: { refundAmount: string } };
+    assert.equal(Number(body.data.refundAmount), 100);
+
+    const refund = await pool.query(
+      "SELECT method, amount, status, payment_type FROM payments WHERE tenant_id = $1 AND sale_id = $2 AND payment_type = 'refund'",
+      [tenantId, entry.saleId],
+    );
+    assert.equal(refund.rows.length, 1);
+    assert.equal(refund.rows[0].method, entry.refund);
+    assert.equal(Number(refund.rows[0].amount), 100);
+    assert.equal(refund.rows[0].status, 'refunded');
+  }
+
+  const afterShift = await pool.query(
+    'SELECT opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash FROM cashier_shifts WHERE id = $1',
+    [refundShiftId],
+  );
+  assert.deepEqual(afterShift.rows, beforeShift.rows);
+});
