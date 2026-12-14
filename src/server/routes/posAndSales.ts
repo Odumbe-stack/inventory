@@ -112,72 +112,79 @@ posAndSalesRouter.post(
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
-      const existingOpenRows = await db
-        .select({
-          shift: cashierShifts,
-          cashierName: users.fullName,
-          cashierEmail: users.email,
-        })
-        .from(cashierShifts)
-        .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-        .where(
-          and(
-            eq(cashierShifts.tenantId, tenantId),
-            eq(cashierShifts.branchId, branchId),
-            eq(cashierShifts.status, 'open')
-          )
-        );
+      const shift = await db.transaction(async (tx) => {
+        // Serialize opening attempts for this tenant/branch pair. The lock is
+        // transaction-scoped, so it is released automatically on commit/rollback.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(
+          hashtextextended(${'cashier-shift:' + tenantId + ':' + branchId}, 0)
+        )`);
 
-      if (existingOpenRows.length > 0) {
-        const activeReg = existingOpenRows[0];
-        if (activeReg.shift.cashierUserId === req.dbUser!.id) {
-          return res.status(409).json({ error: 'You already have an open register for this branch.' });
+        const existingOpenRows = await tx
+          .select({
+            shift: cashierShifts,
+            cashierName: users.fullName,
+            cashierEmail: users.email,
+          })
+          .from(cashierShifts)
+          .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
+          .where(
+            and(
+              eq(cashierShifts.tenantId, tenantId),
+              eq(cashierShifts.branchId, branchId),
+              eq(cashierShifts.status, 'open')
+            )
+          );
+
+        if (existingOpenRows.length > 0) {
+          const activeReg = existingOpenRows[0];
+          if (activeReg.shift.cashierUserId === req.dbUser!.id) {
+            throw new Error('SHIFT_ALREADY_OPEN_BY_USER');
+          }
+          const holderLabel = activeReg.cashierName || activeReg.cashierEmail;
+          throw new Error(`SHIFT_ALREADY_OPEN_BY_OTHER:${holderLabel}`);
         }
-        const holderLabel = activeReg.cashierName || activeReg.cashierEmail;
-        return res.status(409).json({
-          error: `Register is already open and assigned to ${holderLabel}. Another user cannot open a register until ${holderLabel} closes it.`,
-        });
-      }
 
-      const nextFloatInfo = await getNextShiftFloatForBranch(tenantId, branchId);
-      let floatCents: number;
-      if (nextFloatInfo.hasPreviousShift) {
-        // Server-authoritative carry-over from previous closed register's remaining drawer balance
-        floatCents = Math.max(0, toCents(nextFloatInfo.openingFloat));
-      } else {
-        const parsedInitial = Number(openingFloat);
-        if (!Number.isFinite(parsedInitial) || parsedInitial < 0) {
-          return res.status(422).json({ error: 'Initial opening float must be a non-negative number.' });
+        const nextFloatInfo = await getNextShiftFloatForBranch(tenantId, branchId);
+        let floatCents: number;
+        if (nextFloatInfo.hasPreviousShift) {
+          // Server-authoritative carry-over from previous closed register's remaining drawer balance
+          floatCents = Math.max(0, toCents(nextFloatInfo.openingFloat));
+        } else {
+          const parsedInitial = Number(openingFloat);
+          if (!Number.isFinite(parsedInitial) || parsedInitial < 0) {
+            throw new Error('INVALID_OPENING_FLOAT');
+          }
+          floatCents = Math.max(0, toCents(openingFloat));
         }
-        floatCents = Math.max(0, toCents(openingFloat));
-      }
 
-      const [shift] = await db
-        .insert(cashierShifts)
-        .values({
+        const [createdShift] = await tx
+          .insert(cashierShifts)
+          .values({
+            tenantId,
+            branchId,
+            cashierUserId: req.dbUser!.id,
+            status: 'open',
+            openingFloat: fromCents(floatCents),
+            expectedCash: fromCents(floatCents),
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
           branchId,
-          cashierUserId: req.dbUser!.id,
-          status: 'open',
-          openingFloat: fromCents(floatCents),
-          expectedCash: fromCents(floatCents),
-        })
-        .returning();
-
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'SHIFT_OPENED',
-        entityType: 'cashier_shift',
-        entityId: shift.id,
-        summary: {
-          openingFloat: shift.openingFloat,
-          branchCode: branch.code,
-          autoCarriedOver: nextFloatInfo.hasPreviousShift,
-          carriedOverFromShiftId: nextFloatInfo.lastShiftId,
-        },
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SHIFT_OPENED',
+          entityType: 'cashier_shift',
+          entityId: createdShift.id,
+          summary: {
+            openingFloat: createdShift.openingFloat,
+            branchCode: branch.code,
+            autoCarriedOver: nextFloatInfo.hasPreviousShift,
+            carriedOverFromShiftId: nextFloatInfo.lastShiftId,
+          },
+        });
+        return createdShift;
       });
 
       res.status(201).json({ data: shift });
@@ -208,7 +215,8 @@ posAndSalesRouter.post(
         const [shift] = await tx
           .select()
           .from(cashierShifts)
-          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)))
+          .for('update');
 
         if (!shift || shift.status !== 'open') {
           throw new Error('SHIFT_NOT_OPEN');
@@ -322,79 +330,83 @@ posAndSalesRouter.post(
         });
       }
 
-      const [row] = await db
-        .select({
-          shift: cashierShifts,
-          cashierName: users.fullName,
-          cashierEmail: users.email,
-        })
-        .from(cashierShifts)
-        .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-        .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+      const result = await db.transaction(async (tx) => {
+        // Lock the shift before reading its totals. Sales, refunds and paid-outs
+        // update this same row, so closing waits for in-flight drawer activity.
+        const [shift] = await tx
+          .select()
+          .from(cashierShifts)
+          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)))
+          .for('update');
 
-      if (!row || !canAccessBranch(req, row.shift.branchId)) {
-        return res.status(404).json({ error: 'Register not found.' });
-      }
-      const shift = row.shift;
-      if (shift.status === 'closed') return res.status(409).json({ error: 'Register is already closed.' });
-      if (shift.cashierUserId !== req.dbUser!.id) {
-        const holderLabel = row.cashierName || row.cashierEmail;
-        return res.status(403).json({
-          error: `Only the assigned user who opened this register (${holderLabel}) can close it.`,
+        if (!shift || !canAccessBranch(req, shift.branchId)) {
+          throw new Error('SHIFT_NOT_FOUND');
+        }
+        if (shift.status !== 'open') throw new Error('SHIFT_ALREADY_CLOSED');
+        if (shift.cashierUserId !== req.dbUser!.id) {
+          const [holder] = await tx
+            .select({ fullName: users.fullName, email: users.email })
+            .from(users)
+            .where(eq(users.id, shift.cashierUserId));
+          throw new Error(`SHIFT_NOT_OWNER:${holder?.fullName || holder?.email || 'assigned cashier'}`);
+        }
+
+        const expectedCents = Math.max(
+          0,
+          toCents(shift.openingFloat) +
+            toCents(shift.cashSalesTotal) -
+            toCents(shift.cashRefundsTotal) -
+            toCents(shift.paidOutsTotal)
+        );
+        const varianceCents = countedCents - expectedCents;
+        const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
+        const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
+        const cashSubmittedFormatted = fromCents(cashSubmittedCents);
+        const closingDrawerBalanceFormatted = fromCents(closingDrawerBalanceCents);
+
+        const [closed] = await tx
+          .update(cashierShifts)
+          .set({
+            status: 'closed',
+            expectedCash: fromCents(expectedCents),
+            countedCash: fromCents(countedCents),
+            variance: fromCents(varianceCents),
+            varianceNotes: varianceNotes?.trim() || null,
+            closedAt: new Date(),
+          })
+          .where(and(eq(cashierShifts.id, shift.id), eq(cashierShifts.status, 'open')))
+          .returning();
+
+        if (!closed) throw new Error('SHIFT_ALREADY_CLOSED');
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId: shift.branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SHIFT_CLOSED',
+          entityType: 'cashier_shift',
+          entityId: shift.id,
+          summary: {
+            expectedCash: closed.expectedCash,
+            countedCash: closed.countedCash,
+            variance: closed.variance,
+            varianceNotes: closed.varianceNotes,
+            cashSubmitted: cashSubmittedFormatted,
+            submittedTo: submittedToClean,
+            closingDrawerBalance: closingDrawerBalanceFormatted,
+          },
         });
-      }
 
-      const expectedCents = Math.max(
-        0,
-        toCents(shift.openingFloat) +
-          toCents(shift.cashSalesTotal) -
-          toCents(shift.cashRefundsTotal) -
-          toCents(shift.paidOutsTotal)
-      );
-      const varianceCents = countedCents - expectedCents;
-      const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
-      const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
-      const cashSubmittedFormatted = fromCents(cashSubmittedCents);
-      const closingDrawerBalanceFormatted = fromCents(closingDrawerBalanceCents);
-
-      const [closed] = await db
-        .update(cashierShifts)
-        .set({
-          status: 'closed',
-          expectedCash: fromCents(expectedCents),
-          countedCash: fromCents(countedCents),
-          variance: fromCents(varianceCents),
-          varianceNotes: varianceNotes?.trim() || null,
-          closedAt: new Date(),
-        })
-        .where(eq(cashierShifts.id, shift.id))
-        .returning();
-
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId: shift.branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'SHIFT_CLOSED',
-        entityType: 'cashier_shift',
-        entityId: shift.id,
-        summary: {
-          expectedCash: closed.expectedCash,
-          countedCash: closed.countedCash,
-          variance: closed.variance,
-          varianceNotes: closed.varianceNotes,
-          cashSubmitted: cashSubmittedFormatted,
-          submittedTo: submittedToClean,
-          closingDrawerBalance: closingDrawerBalanceFormatted,
-        },
+        return { closed, cashSubmittedFormatted, submittedToClean, closingDrawerBalanceFormatted };
       });
 
       res.json({
         data: {
-          ...closed,
-          cashSubmitted: cashSubmittedFormatted,
-          submittedTo: submittedToClean,
-          closingDrawerBalance: closingDrawerBalanceFormatted,
+          ...result.closed,
+          cashSubmitted: result.cashSubmittedFormatted,
+          submittedTo: result.submittedToClean,
+          closingDrawerBalance: result.closingDrawerBalanceFormatted,
         },
       });
     } catch (err) {
