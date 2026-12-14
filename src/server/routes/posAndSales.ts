@@ -595,7 +595,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
                 .from(cashierShifts)
                 .where(
                   and(eq(cashierShifts.id, freshSale.shiftId), eq(cashierShifts.tenantId, tenantId))
-                );
+                )
+                .for('update');
               if (sShift && toCents(sShift.cashRefundsTotal) >= fixCents) {
                 targetShift = sShift;
               }
@@ -611,7 +612,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
                     eq(cashierShifts.cashierUserId, ret.processedBy)
                   )
                 )
-                .orderBy(desc(cashierShifts.openedAt));
+                .orderBy(desc(cashierShifts.openedAt))
+                .for('update');
               targetShift =
                 candidateShifts.find(
                   (sh) =>
@@ -1416,7 +1418,8 @@ posAndSalesRouter.patch(
             const [linkedShift] = await tx
               .select()
               .from(cashierShifts)
-              .where(and(eq(cashierShifts.id, sale.shiftId), eq(cashierShifts.tenantId, tenant.id)));
+              .where(and(eq(cashierShifts.id, sale.shiftId), eq(cashierShifts.tenantId, tenant.id)))
+              .for('update');
 
             if (linkedShift) {
               const nextCashSalesCents = Math.max(
@@ -1921,7 +1924,8 @@ posAndSalesRouter.post(
                   eq(cashierShifts.cashierUserId, req.dbUser!.id),
                   eq(cashierShifts.status, 'open')
                 )
-              );
+              )
+              .for('update');
             if (openShift) {
               const currentExpected = Math.max(
                 0,
