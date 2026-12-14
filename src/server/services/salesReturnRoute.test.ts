@@ -20,21 +20,33 @@ const damagedProductId = 'd5222222-5222-4222-8222-222222222222';
 const duplicateProductId = 'd5333333-5333-4333-8333-333333333333';
 const creditProductId = 'd5444444-5444-4444-8444-444444444444';
 const rollbackProductId = 'd5555555-5555-4555-8555-555555555555';
+const concurrentProductId = 'd5666666-5666-4666-8666-666666666666';
+const drawerProductId = 'd5777777-5777-4777-8777-777777777777';
+const lowDrawerProductId = 'd5888888-5888-4888-8888-888888888888';
 const customerId = 'f5111111-5111-4111-8111-111111111111';
 const mixedSaleId = 'a6111111-6111-4111-8111-111111111111';
 const creditSaleId = 'a6222222-6222-4222-8222-222222222222';
 const rollbackSaleId = 'a6333333-6333-4333-8333-333333333333';
+const concurrentSaleId = 'a6444444-6444-4444-8444-444444444444';
+const drawerSaleId = 'a6555555-6555-4555-8555-555555555555';
+const lowDrawerSaleId = 'a6666666-6666-4666-8666-666666666666';
 const sellableItemId = 'e5111111-5111-4111-8111-111111111111';
 const damagedItemId = 'e5222222-5222-4222-8222-222222222222';
 const duplicateItemId = 'e5333333-5333-4333-8333-333333333333';
 const creditItemId = 'e5444444-5444-4444-8444-444444444444';
 const rollbackItemId = 'e5555555-5555-4555-8555-555555555555';
+const concurrentItemId = 'e5666666-5666-4666-8666-666666666666';
+const drawerItemId = 'e5777777-5777-4777-8777-777777777777';
+const lowDrawerItemId = 'e5888888-5888-4888-8888-888888888888';
+const refundShiftId = 'b5222222-5222-4222-8222-222222222222';
+const lowCashShiftId = 'b5333333-5333-4333-8333-333333333333';
 const ownerUid = 'f6111111-6111-4111-8111-111111111111';
 
 let pool: Pool;
 let server: Server;
 let baseUrl: string;
 let originalFetch: typeof globalThis.fetch;
+let ownerDbId: number;
 
 before(async () => {
   pool = new Pool({ connectionString: databaseUrl, ssl: false });
@@ -60,9 +72,14 @@ before(async () => {
     "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'Sales Return Test Branch', 'RET1')",
     [branchId, tenantId],
   );
+  const owner = await pool.query(
+    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'owner@sales-return.test', 'Sales Return Test Owner') RETURNING id",
+    [ownerUid],
+  );
+  ownerDbId = owner.rows[0].id;
   await pool.query(
-    "INSERT INTO tenant_users (tenant_id, email, display_name, role, permissions, status) VALUES ($1, 'owner@sales-return.test', 'Sales Return Test Owner', 'owner', '[]'::jsonb, 'active')",
-    [tenantId],
+    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, status) VALUES ($1, $2, 'owner@sales-return.test', 'Sales Return Test Owner', 'owner', '[]'::jsonb, 'active')",
+    [tenantId, ownerDbId],
   );
   await pool.query(
     "INSERT INTO units_of_measure (id, tenant_id, code, name, precision) VALUES ($1, $2, 'EA', 'Each', 0)",
@@ -73,8 +90,12 @@ before(async () => {
     [sellableProductId, damagedProductId, duplicateProductId, creditProductId, tenantId, unitId, rollbackProductId],
   );
   await pool.query(
-    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '0.000', '0.000'), ($1, $2, $4, '0.000', '0.000'), ($1, $2, $5, '0.000', '0.000'), ($1, $2, $6, '0.000', '0.000'), ($1, $2, $7, '0.000', '0.000')",
-    [tenantId, branchId, sellableProductId, damagedProductId, duplicateProductId, creditProductId, rollbackProductId],
+    "INSERT INTO products (id, tenant_id, sku, name, base_unit_id, allow_decimal_quantity) VALUES ($1, $4, 'RET-CONC', 'Concurrent Return Product', $5, false), ($2, $4, 'RET-DRAW', 'Cash Drawer Return Product', $5, false), ($3, $4, 'RET-LOW', 'Low Drawer Return Product', $5, false)",
+    [concurrentProductId, drawerProductId, lowDrawerProductId, tenantId, unitId],
+  );
+  await pool.query(
+    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity, damaged_quantity) VALUES ($1, $2, $3, '0.000', '0.000'), ($1, $2, $4, '0.000', '0.000'), ($1, $2, $5, '0.000', '0.000'), ($1, $2, $6, '0.000', '0.000'), ($1, $2, $7, '0.000', '0.000'), ($1, $2, $8, '0.000', '0.000'), ($1, $2, $9, '0.000', '0.000'), ($1, $2, $10, '0.000', '0.000')",
+    [tenantId, branchId, sellableProductId, damagedProductId, duplicateProductId, creditProductId, rollbackProductId, concurrentProductId, drawerProductId, lowDrawerProductId],
   );
   await pool.query(
     "INSERT INTO customers (id, tenant_id, name, credit_limit, allow_credit) VALUES ($1, $2, 'Credit Return Test Customer', '1000.00', true)",
@@ -88,6 +109,18 @@ before(async () => {
   await pool.query(
     "UPDATE sales SET customer_id = $1 WHERE id = $2",
     [customerId, creditSaleId],
+  );
+  await pool.query(
+    "INSERT INTO cashier_shifts (id, tenant_id, branch_id, cashier_user_id, status, opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash) VALUES ($1, $2, $3, $4, 'open', '100.00', '200.00', '10.00', '20.00', '270.00')",
+    [refundShiftId, tenantId, branchId, ownerDbId],
+  );
+  await pool.query(
+    "INSERT INTO sales (id, tenant_id, branch_id, shift_id, cashier_user_id, receipt_number, status, subtotal, discount_total, tax_total, grand_total, paid_total, balance_due, change_given) VALUES ($1, $2, $3, NULL, $4, 'RET-CONCURRENT-001', 'completed', '100.00', '0.00', '0.00', '100.00', '100.00', '0.00', '0.00'), ($5, $2, $3, $6, $4, 'RET-DRAWER-001', 'completed', '30.00', '0.00', '0.00', '30.00', '30.00', '0.00', '0.00')",
+    [concurrentSaleId, tenantId, branchId, ownerDbId, drawerSaleId, refundShiftId],
+  );
+  await pool.query(
+    "INSERT INTO sale_items (id, tenant_id, sale_id, product_id, unit_id, product_name, unit_name, quantity, base_quantity, unit_price, cost_snapshot, discount, tax_amount, line_total) VALUES ($1, $2, $3, $4, $5, 'Concurrent Return Product', 'Each', '1.000', '1.000', '100.00', '50.00', '0.00', '0.00', '100.00'), ($6, $2, $7, $8, $5, 'Cash Drawer Return Product', 'Each', '1.000', '1.000', '30.00', '15.00', '0.00', '0.00', '30.00')",
+    [concurrentItemId, tenantId, concurrentSaleId, concurrentProductId, unitId, drawerItemId, drawerSaleId, drawerProductId],
   );
   await pool.query(
     "INSERT INTO sale_items (id, tenant_id, sale_id, product_id, unit_id, product_name, unit_name, quantity, base_quantity, unit_price, cost_snapshot, discount, tax_amount, line_total) VALUES ($1, $2, $3, $4, $5, 'Sellable Return Product', 'Each', '2.000', '2.000', '100.00', '50.00', '0.00', '0.00', '200.00'), ($6, $2, $3, $7, $5, 'Damaged Return Product', 'Each', '2.000', '2.000', '100.00', '50.00', '0.00', '0.00', '200.00'), ($8, $2, $3, $9, $5, 'Duplicate Return Product', 'Each', '1.000', '1.000', '100.00', '50.00', '0.00', '0.00', '100.00'), ($10, $2, $11, $12, $5, 'Credit Return Product', 'Each', '1.000', '1.000', '100.00', '50.00', '0.00', '0.00', '100.00'), ($13, $2, $14, $15, $5, 'Rollback Return Product', 'Each', '1.000', '1.000', '100.00', '50.00', '0.00', '0.00', '100.00')",
@@ -114,6 +147,7 @@ after(async () => {
     await pool.query('DELETE FROM stock_movements WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM sale_items WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM sales WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM cashier_shifts WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM inventory_balances WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM customers WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM products WHERE tenant_id = $1', [tenantId]);
@@ -251,4 +285,58 @@ test('audit failure rolls back the return, refund, returned quantity, stock and 
     await pool.query('DROP TRIGGER IF EXISTS reject_sales_return_audit_trigger ON audit_logs');
     await pool.query('DROP FUNCTION IF EXISTS reject_sales_return_audit()');
   }
+});
+
+test('concurrent attempts to return the same remaining quantity serialize and only one succeeds', async () => {
+  const attempts = await Promise.all([
+    processReturn(concurrentSaleId, [{ saleItemId: concurrentItemId, quantity: '1', condition: 'sellable' }], 'credit_note'),
+    processReturn(concurrentSaleId, [{ saleItemId: concurrentItemId, quantity: '1', condition: 'sellable' }], 'credit_note'),
+  ]);
+  assert.deepEqual(attempts.map((r) => r.status).sort((a, b) => a - b), [201, 422]);
+  const returned = await pool.query('SELECT returned_qty FROM sale_items WHERE id = $1', [concurrentItemId]);
+  assert.equal(Number(returned.rows[0].returned_qty), 1);
+  const returnCount = await pool.query('SELECT COUNT(*)::int AS count FROM returns WHERE original_sale_id = $1', [concurrentSaleId]);
+  assert.equal(returnCount.rows[0].count, 1);
+  const refundCount = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE sale_id = $1 AND payment_type = 'refund'", [concurrentSaleId]);
+  assert.equal(refundCount.rows[0].count, 1);
+  const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, concurrentProductId]);
+  assert.equal(Number(stock.rows[0].quantity), 1);
+});
+
+test('cash refund reconciles shift totals and expected drawer cash exactly', async () => {
+  const response = await processReturn(drawerSaleId, [{ saleItemId: drawerItemId, quantity: '1', condition: 'sellable' }], 'cash');
+  assert.equal(response.status, 201);
+  const shift = await pool.query('SELECT opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash FROM cashier_shifts WHERE id = $1', [refundShiftId]);
+  assert.equal(Number(shift.rows[0].opening_float), 100);
+  assert.equal(Number(shift.rows[0].cash_sales_total), 200);
+  assert.equal(Number(shift.rows[0].cash_refunds_total), 40);
+  assert.equal(Number(shift.rows[0].paid_outs_total), 20);
+  assert.equal(Number(shift.rows[0].expected_cash), 240);
+});
+
+test('cash refund is rejected when drawer funds are insufficient and leaves no partial return', async () => {
+  await pool.query("UPDATE cashier_shifts SET status = 'closed' WHERE id = $1", [refundShiftId]);
+  await pool.query(
+    "INSERT INTO cashier_shifts (id, tenant_id, branch_id, cashier_user_id, status, opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash) VALUES ($1, $2, $3, $4, 'open', '10.00', '10.00', '0.00', '0.00', '20.00')",
+    [lowCashShiftId, tenantId, branchId, ownerDbId],
+  );
+  await pool.query(
+    "INSERT INTO sales (id, tenant_id, branch_id, shift_id, cashier_user_id, receipt_number, status, subtotal, discount_total, tax_total, grand_total, paid_total, balance_due, change_given) VALUES ($1, $2, $3, $4, $5, 'RET-LOW-DRAWER-001', 'completed', '50.00', '0.00', '0.00', '50.00', '50.00', '0.00', '0.00')",
+    [lowDrawerSaleId, tenantId, branchId, lowCashShiftId, ownerDbId],
+  );
+  await pool.query(
+    "INSERT INTO sale_items (id, tenant_id, sale_id, product_id, unit_id, product_name, unit_name, quantity, base_quantity, unit_price, cost_snapshot, discount, tax_amount, line_total) VALUES ($1, $2, $3, $4, $5, 'Low Drawer Return Product', 'Each', '1.000', '1.000', '50.00', '25.00', '0.00', '0.00', '50.00')",
+    [lowDrawerItemId, tenantId, lowDrawerSaleId, lowDrawerProductId, unitId],
+  );
+  const response = await processReturn(lowDrawerSaleId, [{ saleItemId: lowDrawerItemId, quantity: '1', condition: 'sellable' }], 'cash');
+  assert.equal(response.status, 422);
+  const item = await pool.query('SELECT returned_qty FROM sale_items WHERE id = $1', [lowDrawerItemId]);
+  assert.equal(Number(item.rows[0].returned_qty), 0);
+  const returnCount = await pool.query('SELECT COUNT(*)::int AS count FROM returns WHERE original_sale_id = $1', [lowDrawerSaleId]);
+  assert.equal(returnCount.rows[0].count, 0);
+  const paymentCount = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE sale_id = $1 AND payment_type = 'refund'", [lowDrawerSaleId]);
+  assert.equal(paymentCount.rows[0].count, 0);
+  const shift = await pool.query('SELECT cash_refunds_total, expected_cash FROM cashier_shifts WHERE id = $1', [lowCashShiftId]);
+  assert.equal(Number(shift.rows[0].cash_refunds_total), 0);
+  assert.equal(Number(shift.rows[0].expected_cash), 20);
 });
