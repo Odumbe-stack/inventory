@@ -27,12 +27,14 @@ on:
       - test/pos-checkout-mpesa-credit
       - test/pos-checkout-failure-atomicity
       - test/mpesa-failure-callback-security
+      - test/pos-concurrent-checkout-stock
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - 'src/server/services/salesReturnRoute.test.ts'
       - 'src/server/services/posCheckoutRoute.test.ts'
+      - 'src/db/**'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
 jobs:

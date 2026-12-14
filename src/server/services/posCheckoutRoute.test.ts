@@ -460,3 +460,27 @@ test('M-Pesa callback rejects malformed token and checkout request identifier', 
   });
   assert.equal(missingId.status, 403);
 });
+
+
+test('concurrent checkouts cannot sell the same final stock unit twice', async () => {
+  const keys = ['pos-concurrent-stock-cashier-a-001', 'pos-concurrent-stock-cashier-b-001'];
+  await pool.query('UPDATE inventory_balances SET quantity = 1 WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const send = (key: string) => checkout([{ method: 'cash', amount: '100.00' }], key);
+  const responses = await Promise.all(keys.map(send));
+  const statuses = responses.map((response) => response.status).sort((a, b) => a - b);
+  assert.deepEqual(statuses, [201, 409]);
+
+  const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND branch_id = $2 AND product_id = $3', [tenantId, branchId, productId]);
+  const sales = await pool.query('SELECT id, idempotency_key FROM sales WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[])', [tenantId, keys]);
+  const payments = await pool.query('SELECT p.id FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.tenant_id = $1 AND s.idempotency_key = ANY($2::text[])', [tenantId, keys]);
+  const movements = await pool.query("SELECT id FROM stock_movements WHERE tenant_id = $1 AND movement_type = 'sale' AND source_id IN (SELECT id::text FROM sales WHERE tenant_id = $1 AND idempotency_key = ANY($2::text[]))", [tenantId, keys]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+
+  assert.equal(Number(stock.rows[0].quantity), 0);
+  assert.equal(sales.rows.length, 1);
+  assert.equal(payments.rows.length, 1);
+  assert.equal(movements.rows.length, 1);
+  assert.equal(Number(afterShift.rows[0].cash_sales_total) - Number(beforeShift.rows[0].cash_sales_total), 100);
+  assert.equal(Number(afterShift.rows[0].expected_cash) - Number(beforeShift.rows[0].expected_cash), 100);
+});
