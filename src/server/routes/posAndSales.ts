@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -542,7 +542,9 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
                 and(
                   eq(payments.tenantId, tenantId),
                   eq(payments.customerId, freshSale.customerId),
-                  eq(payments.paymentType, 'credit_repayment')
+                  eq(payments.paymentType, 'credit_repayment'),
+                  eq(payments.status, 'settled'),
+                  isNull(payments.saleId),
                 )
               ),
           ]);
@@ -1362,7 +1364,9 @@ posAndSalesRouter.patch(
               and(
                 eq(payments.tenantId, tenant.id),
                 eq(payments.customerId, customerRecord.id),
-                eq(payments.paymentType, 'credit_repayment')
+                eq(payments.paymentType, 'credit_repayment'),
+                eq(payments.status, 'settled'),
+                isNull(payments.saleId),
               )
             );
 
@@ -1803,7 +1807,9 @@ posAndSalesRouter.post(
                 and(
                   eq(payments.tenantId, tenantId),
                   eq(payments.customerId, sale.customerId),
-                  eq(payments.paymentType, 'credit_repayment')
+                  eq(payments.paymentType, 'credit_repayment'),
+                  eq(payments.status, 'settled'),
+                  isNull(payments.saleId),
                 )
               ),
           ]);

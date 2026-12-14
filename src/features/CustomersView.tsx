@@ -6,6 +6,16 @@ import { Modal } from '../components/ui/Modal';
 import { formatMoney } from '../utils/formatters';
 import type { Customer } from '../types/hims';
 
+interface CreditInvoice {
+  id: string;
+  receiptNumber: string;
+  status: string;
+  grandTotal: string;
+  paidTotal: string;
+  balanceDue: string;
+  createdAt: string;
+}
+
 export function CustomersView() {
   const { activeTenant, hasPermission, apiFetch } = useAuth();
   const { showToast } = useToast();
@@ -25,6 +35,9 @@ export function CustomersView() {
   const [repayAmount, setRepayAmount] = useState('');
   const [repayMethod, setRepayMethod] = useState('mpesa');
   const [repayRef, setRepayRef] = useState('');
+  const [repayInvoices, setRepayInvoices] = useState<CreditInvoice[]>([]);
+  const [repayInvoiceId, setRepayInvoiceId] = useState('');
+  const [loadingRepayInvoices, setLoadingRepayInvoices] = useState(false);
 
   const loadCustomers = useCallback(async () => {
     setLoading(true);
@@ -74,14 +87,35 @@ export function CustomersView() {
     }
   };
 
+  const openRepayment = async (customer: Customer) => {
+    setRepayCustomer(customer);
+    setRepayInvoices([]);
+    setRepayInvoiceId('');
+    setRepayAmount('');
+    setLoadingRepayInvoices(true);
+    try {
+      const res = await apiFetch<{ data: CreditInvoice[] }>(`/customers/${customer.id}/credit-invoices`);
+      setRepayInvoices(res.data);
+      if (res.data.length > 0) {
+        setRepayInvoiceId(res.data[0].id);
+        setRepayAmount(Number(res.data[0].balanceDue).toFixed(2));
+      }
+    } catch (err: unknown) {
+      showToast((err as Error)?.message || 'Failed to load outstanding invoices.', 'error');
+      setRepayCustomer(null);
+    } finally {
+      setLoadingRepayInvoices(false);
+    }
+  };
   const handleRepay = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!repayCustomer) return;
+    if (!repayCustomer || !repayInvoiceId) return;
     try {
       await apiFetch(`/customers/${repayCustomer.id}/payments`, {
         method: 'POST',
         body: JSON.stringify({
           amount: repayAmount,
+          saleId: repayInvoiceId,
           method: repayMethod,
           providerReference: repayRef,
         }),
@@ -90,6 +124,8 @@ export function CustomersView() {
       setRepayCustomer(null);
       setRepayAmount('');
       setRepayRef('');
+      setRepayInvoiceId('');
+      setRepayInvoices([]);
       await loadCustomers();
     } catch (err: unknown) {
       showToast((err as Error)?.message || 'Failed to record payment.', 'error');
@@ -172,12 +208,11 @@ export function CustomersView() {
                         {formatMoney(bal, currency)}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        {canManage && bal > 0 && (
+                        {canCredit && bal > 0 && (
                           <button
                             type="button"
                             onClick={() => {
-                              setRepayCustomer(c);
-                              setRepayAmount(String(bal.toFixed(2)));
+                              void openRepayment(c);
                             }}
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded"
                           >
@@ -278,8 +313,41 @@ export function CustomersView() {
         title={`Record Credit Repayment — ${repayCustomer?.name}`}
       >
         <form onSubmit={handleRepay} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({currency})</label>
+          {loadingRepayInvoices ? (
+            <div className="py-6 text-center text-xs text-slate-500">Loading outstanding invoices...</div>
+          ) : repayInvoices.length === 0 ? (
+            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-800">
+              No outstanding invoices are available for this customer. Any older unallocated account repayments need reconciliation first.
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Invoice receiving payment</label>
+                <select
+                  required
+                  value={repayInvoiceId}
+                  onChange={(e) => {
+                    const selected = repayInvoices.find((invoice) => invoice.id === e.target.value);
+                    setRepayInvoiceId(e.target.value);
+                    if (selected) setRepayAmount(Number(selected.balanceDue).toFixed(2));
+                  }}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs"
+                >
+                  {repayInvoices.map((invoice) => (
+                    <option key={invoice.id} value={invoice.id}>
+                      {invoice.receiptNumber} — Outstanding {formatMoney(invoice.balanceDue, currency)}
+                    </option>
+                  ))}
+                </select>
+                {repayInvoiceId && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Invoice total: {formatMoney(repayInvoices.find((invoice) => invoice.id === repayInvoiceId)?.grandTotal || 0, currency)}
+                    {' · '}Paid: {formatMoney(repayInvoices.find((invoice) => invoice.id === repayInvoiceId)?.paidTotal || 0, currency)}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Amount ({currency})</label>
             <input
               type="number"
               step="0.01"
@@ -315,6 +383,8 @@ export function CustomersView() {
               />
             </div>
           </div>
+            </>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
@@ -325,7 +395,8 @@ export function CustomersView() {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              disabled={loadingRepayInvoices || !repayInvoiceId || repayInvoices.length === 0}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
             >
               Post Repayment
             </button>
