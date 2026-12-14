@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Columns,
   Copy,
+  DollarSign,
   Edit3,
   Eye,
   FileDown,
@@ -369,6 +370,11 @@ export function SalesAndReturnsView({
     Record<string, { qty: string; condition: 'sellable' | 'damaged' }>
   >({});
   const [submittingReturn, setSubmittingReturn] = useState(false);
+  const [paymentTargetSale, setPaymentTargetSale] = useState<Sale | null>(null);
+  const [salePaymentAmount, setSalePaymentAmount] = useState('');
+  const [salePaymentMethod, setSalePaymentMethod] = useState('cash');
+  const [salePaymentReference, setSalePaymentReference] = useState('');
+  const [submittingSalePayment, setSubmittingSalePayment] = useState(false);
 
   useEffect(() => {
     setTab(initialTab);
@@ -1083,6 +1089,37 @@ export function SalesAndReturnsView({
     }
   };
 
+  const handleAddSalePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentTargetSale) return;
+    const amount = Number(salePaymentAmount);
+    const outstanding = Number(paymentTargetSale.balanceDue || 0);
+    if (!Number.isFinite(amount) || amount <= 0 || amount > outstanding + 0.005) {
+      showToast(`Enter an amount above zero and not more than ${formatMoney(outstanding, currency)}.`, 'error');
+      return;
+    }
+    if (salePaymentMethod === 'mpesa' && !salePaymentReference.trim()) {
+      showToast('Enter the M-Pesa transaction code.', 'error');
+      return;
+    }
+    setSubmittingSalePayment(true);
+    try {
+      await apiFetch(`/sales/${paymentTargetSale.id}/payments`, {
+        method: 'POST',
+        body: JSON.stringify({ amount, method: salePaymentMethod, providerReference: salePaymentReference.trim() || null }),
+      });
+      showToast('Payment added to the invoice successfully.');
+      setPaymentTargetSale(null);
+      setSalePaymentAmount('');
+      setSalePaymentReference('');
+      setSalePaymentMethod('cash');
+      await loadData();
+    } catch (err: unknown) {
+      showToast((err as Error)?.message || 'Failed to add payment.', 'error');
+    } finally {
+      setSubmittingSalePayment(false);
+    }
+  };
   const handleActionTriggerClick = (e: React.MouseEvent<HTMLButtonElement>, sale: Sale) => {
     e.stopPropagation();
     if (openActionMenu?.sale.id === sale.id) {
@@ -2132,6 +2169,24 @@ export function SalesAndReturnsView({
             <span>Delivery Note</span>
           </button>
 
+          {canSell && openActionMenu.sale.status === 'completed' && Number(openActionMenu.sale.balanceDue || 0) > 0.005 && (
+            <button
+              type="button"
+              onClick={() => {
+                const sale = openActionMenu.sale;
+                setOpenActionMenu(null);
+                setPaymentTargetSale(sale);
+                setSalePaymentAmount(Number(sale.balanceDue).toFixed(2));
+                setSalePaymentMethod('cash');
+                setSalePaymentReference('');
+              }}
+              className="w-full px-3.5 py-2 text-left text-xs font-semibold text-emerald-800 hover:bg-emerald-50 flex items-center gap-2.5"
+            >
+              <DollarSign className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <span>Add Payment</span>
+              <span className="ml-auto font-mono text-[10px]">{formatMoney(openActionMenu.sale.balanceDue, currency)}</span>
+            </button>
+          )}
           <div className="my-1 border-t border-slate-200" />
 
           {canEditSale && openActionMenu.sale.status === 'completed' && (
@@ -2550,6 +2605,49 @@ export function SalesAndReturnsView({
               </div>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Quick invoice payment modal */}
+      <Modal
+        open={Boolean(paymentTargetSale)}
+        onClose={() => { if (!submittingSalePayment) setPaymentTargetSale(null); }}
+        title={`Add Payment — ${paymentTargetSale?.receiptNumber || ''}`}
+        subtitle={`Customer: ${paymentTargetSale?.customer?.name || 'Walk-in Customer'}`}
+        maxWidth="max-w-md"
+      >
+        {paymentTargetSale && (
+          <form onSubmit={handleAddSalePayment} className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
+              <div className="flex justify-between text-slate-600"><span>Invoice total</span><span className="font-mono">{formatMoney(paymentTargetSale.grandTotal, currency)}</span></div>
+              <div className="flex justify-between text-slate-600"><span>Already paid</span><span className="font-mono">{formatMoney(paymentTargetSale.paidTotal, currency)}</span></div>
+              <div className="flex justify-between border-t border-slate-200 pt-2 font-semibold text-amber-800"><span>Outstanding balance</span><span className="font-mono">{formatMoney(paymentTargetSale.balanceDue, currency)}</span></div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">Payment amount ({currency})</label>
+              <input type="number" min="0.01" max={Number(paymentTargetSale.balanceDue)} step="0.01" required autoFocus value={salePaymentAmount} onChange={(e) => setSalePaymentAmount(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-mono" />
+              <div className="mt-1 flex justify-between text-[11px] text-slate-500"><span>Partial or full payment accepted</span><button type="button" onClick={() => setSalePaymentAmount(Number(paymentTargetSale.balanceDue).toFixed(2))} className="font-semibold text-emerald-700 hover:underline">Pay full balance</button></div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">Payment method</label>
+              <select value={salePaymentMethod} onChange={(e) => setSalePaymentMethod(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs">
+                <option value="cash">Cash</option>
+                <option value="mpesa">M-Pesa</option>
+                <option value="card">Card</option>
+                <option value="bank_transfer">Bank Transfer</option>
+              </select>
+            </div>
+            {(salePaymentMethod === 'mpesa' || salePaymentMethod === 'bank_transfer') && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">{salePaymentMethod === 'mpesa' ? 'M-Pesa transaction code' : 'Bank reference'}{salePaymentMethod === 'mpesa' ? ' *' : ' (optional)'}</label>
+                <input type="text" required={salePaymentMethod === 'mpesa'} value={salePaymentReference} onChange={(e) => setSalePaymentReference(e.target.value)} placeholder={salePaymentMethod === 'mpesa' ? 'e.g. QAB12CD34E' : 'Enter bank reference'} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs uppercase" />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" disabled={submittingSalePayment} onClick={() => setPaymentTargetSale(null)} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={submittingSalePayment || !salePaymentAmount || Number(salePaymentAmount) <= 0 || Number(salePaymentAmount) > Number(paymentTargetSale.balanceDue) + 0.005} className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300">{submittingSalePayment ? 'Saving...' : 'Save Payment'}</button>
+            </div>
+          </form>
         )}
       </Modal>
 
