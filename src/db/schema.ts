@@ -1,4 +1,4 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -597,6 +597,9 @@ export const payments = pgTable(
   (table) => [
     index('payments_tenant_created_idx').on(table.tenantId, table.createdAt),
     index('payments_sale_idx').on(table.saleId),
+    uniqueIndex('payments_mpesa_provider_reference_unique_idx')
+      .on(table.tenantId, table.providerReference)
+      .where(sql`${table.method} = 'mpesa' AND ${table.providerReference} IS NOT NULL`),
   ]
 );
 

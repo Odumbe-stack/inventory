@@ -261,6 +261,7 @@ purchasingAndContactsRouter.post(
       if (!sup) return res.status(404).json({ error: 'Supplier not found.' });
 
       const created = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         let totalAmountCents = 0;
         const prepared = [];
 
@@ -388,7 +389,9 @@ purchasingAndContactsRouter.post(
         const [po] = await tx
           .select()
           .from(purchaseOrders)
-          .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)));
+          .where(and(eq(purchaseOrders.id, poId), eq(purchaseOrders.tenantId, tenantId)))
+          .for('update');
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         if (!po || !canAccessBranch(req, po.branchId)) throw new Error('PO_NOT_FOUND');
         if (po.status === 'received' || po.status === 'cancelled') {
           throw new Error('PO_CLOSED');
@@ -478,29 +481,28 @@ purchasingAndContactsRouter.post(
 
           // Only accepted quantities increase sellable stock
           if (baseQtyAddedMilli > 0) {
-            let [bal] = await tx
-              .select()
-              .from(inventoryBalances)
-              .where(
-                and(
-                  eq(inventoryBalances.tenantId, tenantId),
-                  eq(inventoryBalances.branchId, po.branchId),
-                  eq(inventoryBalances.productId, poItem.productId)
-                )
-              );
-
-            if (!bal) {
-              [bal] = await tx
-                .insert(inventoryBalances)
-                .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.00' })
-                .returning();
-            }
-
-            const newQtyMilli = toMilli(bal.quantity) + baseQtyAddedMilli;
             await tx
+              .insert(inventoryBalances)
+              .values({ tenantId, branchId: po.branchId, productId: poItem.productId, quantity: '0.00' })
+              .onConflictDoNothing({
+                target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+              });
+
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                quantity: sql`${inventoryBalances.quantity} + ${fromMilli(baseQtyAddedMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, po.branchId),
+                eq(inventoryBalances.productId, poItem.productId),
+              ))
+              .returning({ quantity: inventoryBalances.quantity });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const newQtyMilli = toMilli(updatedBalance.quantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
@@ -638,6 +640,7 @@ purchasingAndContactsRouter.post(
         : 'cash';
 
       const result = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('purchasing'), hashtext(${tenantId}))`);
         let resolvedSupplier;
         if (cleanSupplierId) {
           const [sup] = await tx
@@ -840,29 +843,28 @@ purchasingAndContactsRouter.post(
             baseQtyAdded: fromMilli(line.baseQtyAddedMilli),
           });
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenantId),
-                eq(inventoryBalances.branchId, branchId),
-                eq(inventoryBalances.productId, line.productId)
-              )
-            );
-
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({ tenantId, branchId, productId: line.productId, quantity: '0.00' })
-              .returning();
-          }
-
-          const newQtyMilli = toMilli(bal.quantity) + line.baseQtyAddedMilli;
           await tx
+            .insert(inventoryBalances)
+            .values({ tenantId, branchId, productId: line.productId, quantity: '0.00' })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} + ${fromMilli(line.baseQtyAddedMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(inventoryBalances.tenantId, tenantId),
+              eq(inventoryBalances.branchId, branchId),
+              eq(inventoryBalances.productId, line.productId),
+            ))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+          const newQtyMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId,
@@ -956,10 +958,19 @@ purchasingAndContactsRouter.post(
     try {
       const tenantId = req.tenant!.id;
       const { supplierId, purchaseOrderId, amount, method = 'bank_transfer', reference, notes } = req.body;
+      const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
+      const allowedPaymentMethods = new Set(['cash', 'mpesa', 'bank_transfer', 'cheque']);
 
-      if (!supplierId || amtCents <= 0) {
-        return res.status(400).json({ error: 'Supplier and positive payment amount are required.' });
+      if (
+        typeof supplierId !== 'string' || !UUID_REGEX.test(supplierId)
+        || (purchaseOrderId !== undefined && purchaseOrderId !== null && (typeof purchaseOrderId !== 'string' || !UUID_REGEX.test(purchaseOrderId)))
+        || !Number.isFinite(parsedAmount) || !Number.isSafeInteger(amtCents) || amtCents <= 0
+        || typeof method !== 'string' || !allowedPaymentMethods.has(method)
+        || (reference !== undefined && reference !== null && typeof reference !== 'string')
+        || (notes !== undefined && notes !== null && typeof notes !== 'string')
+      ) {
+        return res.status(400).json({ error: 'Provide a valid supplier, positive payment amount, supported payment method, and valid optional reference/notes.' });
       }
 
       const [sup] = await db
@@ -974,17 +985,21 @@ purchasingAndContactsRouter.post(
 
       const payment = await db.transaction(async (tx) => {
         let linkedPoId: string | null = null;
-        let linkedPoPaidAmount = '0.00';
         let linkedPoBranchId: string | null = null;
         if (purchaseOrderId) {
           const [po] = await tx
             .select()
             .from(purchaseOrders)
-            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)));
+            .where(and(eq(purchaseOrders.id, purchaseOrderId), eq(purchaseOrders.tenantId, tenantId)))
+            .for('update');
           if (!po) throw new Error('PO_NOT_FOUND');
           if (!canAccessBranch(req, po.branchId)) throw new Error('BRANCH_ACCESS_DENIED');
+          if (po.supplierId !== supplierId) throw new Error('PO_SUPPLIER_MISMATCH');
+
+          const outstandingCents = Math.max(0, toCents(po.receivedAmount) - toCents(po.paidAmount));
+          if (amtCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_OUTSTANDING');
+
           linkedPoId = po.id;
-          linkedPoPaidAmount = po.paidAmount;
           linkedPoBranchId = po.branchId;
         }
 
@@ -1005,8 +1020,10 @@ purchasingAndContactsRouter.post(
         if (linkedPoId) {
           await tx
             .update(purchaseOrders)
-            .set({ paidAmount: fromCents(toCents(linkedPoPaidAmount) + amtCents) })
-            .where(eq(purchaseOrders.id, linkedPoId));
+            .set({
+              paidAmount: sql`${purchaseOrders.paidAmount} + ${fromCents(amtCents)}`,
+            })
+            .where(and(eq(purchaseOrders.id, linkedPoId), eq(purchaseOrders.tenantId, tenantId)));
         }
 
         await tx.insert(auditLogs).values({
@@ -1028,6 +1045,8 @@ purchasingAndContactsRouter.post(
       const message = (err as Error)?.message;
       if (message === 'PO_NOT_FOUND') return res.status(404).json({ error: 'Purchase order not found.' });
       if (message === 'BRANCH_ACCESS_DENIED') return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      if (message === 'PO_SUPPLIER_MISMATCH') return res.status(422).json({ error: 'The selected purchase order belongs to a different supplier.' });
+      if (message === 'PAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Payment exceeds the remaining received value on this purchase order.' });
       console.error('Error recording supplier payment:', err);
       res.status(500).json({ error: 'Failed to record supplier payment.' });
     }
@@ -1121,39 +1140,68 @@ purchasingAndContactsRouter.post(
       const { amount, method = 'mpesa', providerReference } = req.body;
       const amtCents = toCents(amount);
       if (amtCents <= 0) return res.status(400).json({ error: 'Payment amount must be positive.' });
+      if (!['cash', 'mpesa', 'card', 'bank_transfer'].includes(method)) {
+        return res.status(400).json({ error: 'Select a valid repayment method.' });
+      }
+      const cleanReference = typeof providerReference === 'string' ? providerReference.trim() : null;
 
-      const [cust] = await db
-        .select()
-        .from(customers)
-        .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)));
-      if (!cust) return res.status(404).json({ error: 'Customer not found.' });
+      const result = await db.transaction(async (tx) => {
+        // Locking the customer serializes repayments with credit-limit checks and
+        // makes provider-reference retry detection safe for this customer.
+        const [cust] = await tx
+          .select()
+          .from(customers)
+          .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
+          .for('update');
+        if (!cust) throw new Error('CUSTOMER_NOT_FOUND');
 
-      const [pay] = await db
-        .insert(payments)
-        .values({
+        if (cleanReference) {
+          const [existingPayment] = await tx
+            .select()
+            .from(payments)
+            .where(and(
+              eq(payments.tenantId, tenantId),
+              eq(payments.customerId, cust.id),
+              eq(payments.paymentType, 'credit_repayment'),
+              eq(payments.providerReference, cleanReference),
+            ));
+          if (existingPayment) return { payment: existingPayment, deduplicated: true };
+        }
+
+        const [pay] = await tx
+          .insert(payments)
+          .values({
+            tenantId,
+            customerId: cust.id,
+            method,
+            amount: fromCents(amtCents),
+            status: 'settled',
+            paymentType: 'credit_repayment',
+            providerReference: cleanReference || null,
+            createdBy: req.dbUser!.id,
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
-          customerId: cust.id,
-          method,
-          amount: fromCents(amtCents),
-          status: 'settled',
-          paymentType: 'credit_repayment',
-          providerReference: providerReference?.trim() || null,
-          createdBy: req.dbUser!.id,
-        })
-        .returning();
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'CUSTOMER_CREDIT_REPAYMENT',
+          entityType: 'customer',
+          entityId: cust.id,
+          summary: { customer: cust.name, amount: pay.amount, method, providerReference: cleanReference },
+        });
 
-      await db.insert(auditLogs).values({
-        tenantId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'CUSTOMER_CREDIT_REPAYMENT',
-        entityType: 'customer',
-        entityId: cust.id,
-        summary: { customer: cust.name, amount: pay.amount, method },
+        return { payment: pay, deduplicated: false };
       });
 
-      res.status(201).json({ data: pay });
-    } catch (err) {
+      res.status(result.deduplicated ? 200 : 201).json({
+        data: result.payment,
+        deduplicated: result.deduplicated,
+      });
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'CUSTOMER_NOT_FOUND') return res.status(404).json({ error: 'Customer not found.' });
       console.error('Error recording customer payment:', err);
       res.status(500).json({ error: 'Failed to record customer payment.' });
     }
@@ -1197,9 +1245,23 @@ purchasingAndContactsRouter.post(
       const tenantId = req.tenant!.id;
       const { branchId, category, payee, amount, paymentMethod = 'cash', expenseDate, description, attachmentRef } = req.body;
       const amtCents = toCents(amount);
+      const validPaymentMethods = ['cash', 'mpesa', 'bank_transfer'];
+      const parsedExpenseDate = typeof expenseDate === 'string' ? new Date(`${expenseDate}T00:00:00.000Z`) : null;
+      const validExpenseDate = !!parsedExpenseDate
+        && !Number.isNaN(parsedExpenseDate.getTime())
+        && parsedExpenseDate.toISOString().slice(0, 10) === expenseDate;
 
-      if (!branchId || !category?.trim() || !payee?.trim() || amtCents <= 0 || !expenseDate) {
-        return res.status(400).json({ error: 'Branch, category, payee, positive amount, and date are required.' });
+      if (
+        typeof branchId !== 'string' || !branchId
+        || typeof category !== 'string' || !category.trim()
+        || typeof payee !== 'string' || !payee.trim()
+        || !Number.isSafeInteger(amtCents) || amtCents <= 0
+        || !validExpenseDate
+        || typeof paymentMethod !== 'string' || !validPaymentMethods.includes(paymentMethod)
+        || (description !== undefined && description !== null && typeof description !== 'string')
+        || (attachmentRef !== undefined && attachmentRef !== null && typeof attachmentRef !== 'string')
+      ) {
+        return res.status(400).json({ error: 'Provide a branch, category, payee, positive valid amount, supported payment method, and valid expense date.' });
       }
 
       const branch = await verifyBranchBelongsToTenant(tenantId, branchId);
@@ -1208,31 +1270,35 @@ purchasingAndContactsRouter.post(
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
-      const [created] = await db
-        .insert(expenses)
-        .values({
+      const created = await db.transaction(async (tx) => {
+        const [expense] = await tx
+          .insert(expenses)
+          .values({
+            tenantId,
+            branchId,
+            category: category.trim(),
+            payee: payee.trim(),
+            amount: fromCents(amtCents),
+            paymentMethod,
+            expenseDate,
+            description: description?.trim() || null,
+            attachmentRef: attachmentRef?.trim() || null,
+            recordedBy: req.dbUser!.id,
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
           branchId,
-          category: category.trim(),
-          payee: payee.trim(),
-          amount: fromCents(amtCents),
-          paymentMethod,
-          expenseDate,
-          description: description?.trim() || null,
-          attachmentRef: attachmentRef?.trim() || null,
-          recordedBy: req.dbUser!.id,
-        })
-        .returning();
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'EXPENSE_RECORDED',
+          entityType: 'expense',
+          entityId: expense.id,
+          summary: { category: expense.category, payee: expense.payee, amount: expense.amount },
+        });
 
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'EXPENSE_RECORDED',
-        entityType: 'expense',
-        entityId: created.id,
-        summary: { category: created.category, payee: created.payee, amount: created.amount },
+        return expense;
       });
 
       res.status(201).json({ data: created });

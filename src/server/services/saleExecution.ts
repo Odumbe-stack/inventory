@@ -107,7 +107,8 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
     const [c] = await tx
       .select()
       .from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenant.id)));
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenant.id)))
+      .for('update');
     if (!c) throw new Error('CUSTOMER_NOT_FOUND');
     customerRecord = c;
   }
@@ -166,7 +167,16 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
       throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
     }
 
-    let [bal] = await tx
+    // Ensure the balance row exists without racing another checkout creating it.
+    // The unique tenant/branch/product index makes this safe across concurrent transactions.
+    await tx
+      .insert(inventoryBalances)
+      .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.000' })
+      .onConflictDoNothing({
+        target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+      });
+
+    const [bal] = await tx
       .select()
       .from(inventoryBalances)
       .where(
@@ -176,13 +186,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
           eq(inventoryBalances.productId, prod.id)
         )
       );
-
-    if (!bal) {
-      [bal] = await tx
-        .insert(inventoryBalances)
-        .values({ tenantId: tenant.id, branchId, productId: prod.id, quantity: '0.00' })
-        .returning();
-    }
+    if (!bal) throw new Error('INVENTORY_BALANCE_UNAVAILABLE');
 
     const currentBalMilli = toMilli(bal.quantity);
     if (!tenant.allowNegativeStock && currentBalMilli < baseQtyMilli) {
@@ -326,6 +330,10 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
   const effectivePaidNonCredit = Math.min(grandTotalCents - creditUsedCents, nonCreditPaidCents);
   const balanceDueCents = creditUsedCents;
 
+  // Serialize receipt allocation per tenant for the lifetime of this transaction.
+  // The unique index remains the final database-level safeguard.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenant.id}))`);
+
   // Generate unique sequential receipt number per tenant (e.g. BH0001 for Bentos Hardware)
   const receiptPrefix = getTenantInitials(tenant);
   const existingReceipts = await tx
@@ -389,25 +397,29 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
       .returning();
     insertedItems.push(sItem);
 
-    const [curBal] = await tx
-      .select()
-      .from(inventoryBalances)
-      .where(
-        and(
-          eq(inventoryBalances.tenantId, tenant.id),
-          eq(inventoryBalances.branchId, branchId),
-          eq(inventoryBalances.productId, line.productId)
-        )
-      );
-    const newQtyMilli = toMilli(curBal.quantity) - line.baseQtyMilli;
-    if (!tenant.allowNegativeStock && newQtyMilli < 0) {
+    // PostgreSQL performs this decrement atomically while holding the balance row lock.
+    // The quantity predicate is re-evaluated after any concurrent checkout commits.
+    const balanceConditions = [
+      eq(inventoryBalances.tenantId, tenant.id),
+      eq(inventoryBalances.branchId, branchId),
+      eq(inventoryBalances.productId, line.productId),
+      ...(tenant.allowNegativeStock
+        ? []
+        : [sql`${inventoryBalances.quantity} >= ${fromMilli(line.baseQtyMilli)}`]),
+    ];
+    const [updatedBalance] = await tx
+      .update(inventoryBalances)
+      .set({
+        quantity: sql`${inventoryBalances.quantity} - ${fromMilli(line.baseQtyMilli)}`,
+        updatedAt: new Date(),
+      })
+      .where(and(...balanceConditions))
+      .returning({ quantity: inventoryBalances.quantity });
+
+    if (!updatedBalance) {
       throw new Error(`INSUFFICIENT_STOCK:${line.productName}`);
     }
-
-    await tx
-      .update(inventoryBalances)
-      .set({ quantity: fromMilli(newQtyMilli), updatedAt: new Date() })
-      .where(eq(inventoryBalances.id, curBal.id));
+    const newQtyMilli = toMilli(updatedBalance.quantity);
 
     await tx.insert(stockMovements).values({
       tenantId: tenant.id,
@@ -446,14 +458,28 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
   }
 
   if (openShift && cashTenderedCents > 0) {
+    // Lock the shift only after stock rows have been updated. Returns and sale
+    // edits use the same inventory-then-shift lock order, avoiding lock cycles.
+    const [lockedShift] = await tx
+      .select()
+      .from(cashierShifts)
+      .where(and(
+        eq(cashierShifts.id, openShift.id),
+        eq(cashierShifts.tenantId, tenant.id),
+        eq(cashierShifts.status, 'open'),
+      ))
+      .for('update');
+
+    if (!lockedShift) throw new Error('NO_OPEN_SHIFT');
+
     const netCashCents = Math.max(0, cashTenderedCents - changeGivenCents);
-    const nextCashSales = toCents(openShift.cashSalesTotal) + netCashCents;
+    const nextCashSales = toCents(lockedShift.cashSalesTotal) + netCashCents;
     const nextExpected = Math.max(
       0,
-      toCents(openShift.openingFloat) +
+      toCents(lockedShift.openingFloat) +
         nextCashSales -
-        toCents(openShift.cashRefundsTotal) -
-        toCents(openShift.paidOutsTotal)
+        toCents(lockedShift.cashRefundsTotal) -
+        toCents(lockedShift.paidOutsTotal)
     );
     await tx
       .update(cashierShifts)
@@ -461,7 +487,7 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
         cashSalesTotal: fromCents(nextCashSales),
         expectedCash: fromCents(nextExpected),
       })
-      .where(eq(cashierShifts.id, openShift.id));
+      .where(eq(cashierShifts.id, lockedShift.id));
   }
 
   await tx.insert(auditLogs).values({

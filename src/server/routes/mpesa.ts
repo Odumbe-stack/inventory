@@ -252,11 +252,18 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     const transactionDate = getItem('TransactionDate');
     await pool.query(
       `UPDATE mpesa_payment_intents
-       SET result_code = $2, result_description = $3, mpesa_receipt_number = $4,
+       SET checkout_request_id = COALESCE(checkout_request_id, $1),
+           result_code = $2, result_description = $3, mpesa_receipt_number = $4,
            transaction_date = $5, callback_payload = $6,
-           status = CASE WHEN status = 'succeeded' THEN 'succeeded' WHEN $2 = 0 THEN 'callback_received' ELSE 'failed' END,
+           status = CASE
+             WHEN $2 = 0 AND status = 'succeeded' THEN 'succeeded'
+             WHEN $2 = 0 THEN 'callback_received'
+             ELSE 'failed'
+           END,
            updated_at = now()
-       WHERE id = $7 AND (checkout_request_id IS NULL OR checkout_request_id = $1)
+       WHERE id = $7
+         AND (checkout_request_id IS NULL OR checkout_request_id = $1)
+         AND callback_payload IS NULL
          AND status IN ('pending','callback_received','succeeded')`,
       [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body, callbackIntent.id]
     );
@@ -386,8 +393,14 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     if (Number.isFinite(resultCode)) {
       const updated = await pool.query(
         `UPDATE mpesa_payment_intents
-         SET result_code = $2, result_description = $3,
-             status = CASE WHEN $2 = 0 THEN 'succeeded' ELSE 'failed' END,
+         SET result_code = CASE WHEN status = 'callback_received' THEN result_code ELSE $2 END,
+             result_description = CASE WHEN status = 'callback_received' THEN result_description ELSE $3 END,
+             status = CASE
+               WHEN status = 'callback_received' AND $2 = 0 THEN 'succeeded'
+               WHEN status = 'callback_received' THEN 'callback_received'
+               WHEN $2 = 0 THEN 'succeeded'
+               ELSE 'failed'
+             END,
              updated_at = now()
          WHERE checkout_request_id = $1 AND tenant_id = $4
            AND status IN ('pending','callback_received')
@@ -553,6 +566,11 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
   } catch (error) {
     const message = (error as Error)?.message || '';
     if (message === 'PAYMENT_NOT_CONFIRMED') return res.status(409).json({ error: 'Payment confirmation changed. No sale was created.' });
+    const pgError = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+    if ((pgError.code === '23505' && pgError.constraint === 'payments_mpesa_provider_reference_unique_idx') ||
+        (pgError.cause?.code === '23505' && pgError.cause?.constraint === 'payments_mpesa_provider_reference_unique_idx')) {
+      return res.status(409).json({ error: 'This Safaricom receipt has already been applied to another payment. No second sale was created.' });
+    }
     if (message === 'PAYMENT_INTENT_NOT_FOUND') return res.status(404).json({ error: 'M-Pesa payment request not found.' });
     if (message.startsWith('DECIMAL_QTY_DISALLOWED:')) {
       return res.status(422).json({ error: `"${message.slice('DECIMAL_QTY_DISALLOWED:'.length)}" does not allow decimal quantities. Enter a whole number.` });

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
@@ -112,76 +113,99 @@ posAndSalesRouter.post(
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
-      const existingOpenRows = await db
-        .select({
-          shift: cashierShifts,
-          cashierName: users.fullName,
-          cashierEmail: users.email,
-        })
-        .from(cashierShifts)
-        .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-        .where(
-          and(
-            eq(cashierShifts.tenantId, tenantId),
-            eq(cashierShifts.branchId, branchId),
-            eq(cashierShifts.status, 'open')
-          )
-        );
+      const shift = await db.transaction(async (tx) => {
+        // Serialize opening attempts for this tenant/branch pair. The lock is
+        // transaction-scoped, so it is released automatically on commit/rollback.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(
+          hashtextextended(${'cashier-shift:' + tenantId + ':' + branchId}, 0)
+        )`);
 
-      if (existingOpenRows.length > 0) {
-        const activeReg = existingOpenRows[0];
-        if (activeReg.shift.cashierUserId === req.dbUser!.id) {
-          return res.status(409).json({ error: 'You already have an open register for this branch.' });
+        const existingOpenRows = await tx
+          .select({
+            shift: cashierShifts,
+            cashierName: users.fullName,
+            cashierEmail: users.email,
+          })
+          .from(cashierShifts)
+          .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
+          .where(
+            and(
+              eq(cashierShifts.tenantId, tenantId),
+              eq(cashierShifts.branchId, branchId),
+              eq(cashierShifts.status, 'open')
+            )
+          );
+
+        if (existingOpenRows.length > 0) {
+          const activeReg = existingOpenRows[0];
+          if (activeReg.shift.cashierUserId === req.dbUser!.id) {
+            throw new Error('SHIFT_ALREADY_OPEN_BY_USER');
+          }
+          const holderLabel = activeReg.cashierName || activeReg.cashierEmail;
+          throw new Error(`SHIFT_ALREADY_OPEN_BY_OTHER:${holderLabel}`);
         }
-        const holderLabel = activeReg.cashierName || activeReg.cashierEmail;
-        return res.status(409).json({
-          error: `Register is already open and assigned to ${holderLabel}. Another user cannot open a register until ${holderLabel} closes it.`,
-        });
-      }
 
-      const nextFloatInfo = await getNextShiftFloatForBranch(tenantId, branchId);
-      let floatCents: number;
-      if (nextFloatInfo.hasPreviousShift) {
-        // Server-authoritative carry-over from previous closed register's remaining drawer balance
-        floatCents = Math.max(0, toCents(nextFloatInfo.openingFloat));
-      } else {
-        const parsedInitial = Number(openingFloat);
-        if (!Number.isFinite(parsedInitial) || parsedInitial < 0) {
-          return res.status(422).json({ error: 'Initial opening float must be a non-negative number.' });
+        const nextFloatInfo = await getNextShiftFloatForBranch(tenantId, branchId);
+        let floatCents: number;
+        if (nextFloatInfo.hasPreviousShift) {
+          // Server-authoritative carry-over from previous closed register's remaining drawer balance
+          floatCents = Math.max(0, toCents(nextFloatInfo.openingFloat));
+        } else {
+          const parsedInitial = Number(openingFloat);
+          const initialFloatCents = toCents(openingFloat);
+          if (
+            !Number.isFinite(parsedInitial)
+            || parsedInitial < 0
+            || !Number.isSafeInteger(initialFloatCents)
+            || initialFloatCents < 0
+          ) {
+            throw new Error('INVALID_OPENING_FLOAT');
+          }
+          floatCents = initialFloatCents;
         }
-        floatCents = Math.max(0, toCents(openingFloat));
-      }
 
-      const [shift] = await db
-        .insert(cashierShifts)
-        .values({
+        const [createdShift] = await tx
+          .insert(cashierShifts)
+          .values({
+            tenantId,
+            branchId,
+            cashierUserId: req.dbUser!.id,
+            status: 'open',
+            openingFloat: fromCents(floatCents),
+            expectedCash: fromCents(floatCents),
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
           branchId,
-          cashierUserId: req.dbUser!.id,
-          status: 'open',
-          openingFloat: fromCents(floatCents),
-          expectedCash: fromCents(floatCents),
-        })
-        .returning();
-
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'SHIFT_OPENED',
-        entityType: 'cashier_shift',
-        entityId: shift.id,
-        summary: {
-          openingFloat: shift.openingFloat,
-          branchCode: branch.code,
-          autoCarriedOver: nextFloatInfo.hasPreviousShift,
-          carriedOverFromShiftId: nextFloatInfo.lastShiftId,
-        },
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SHIFT_OPENED',
+          entityType: 'cashier_shift',
+          entityId: createdShift.id,
+          summary: {
+            openingFloat: createdShift.openingFloat,
+            branchCode: branch.code,
+            autoCarriedOver: nextFloatInfo.hasPreviousShift,
+            carriedOverFromShiftId: nextFloatInfo.lastShiftId,
+          },
+        });
+        return createdShift;
       });
 
       res.status(201).json({ data: shift });
-    } catch (err) {
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'SHIFT_ALREADY_OPEN_BY_USER') {
+        return res.status(409).json({ error: 'You already have an open register for this branch.' });
+      }
+      if (message.startsWith('SHIFT_ALREADY_OPEN_BY_OTHER:')) {
+        return res.status(409).json({ error: `Register is already open and assigned to ${message.slice('SHIFT_ALREADY_OPEN_BY_OTHER:'.length)}. Another user cannot open a register until that cashier closes it.` });
+      }
+      if (message === 'INVALID_OPENING_FLOAT') {
+        return res.status(422).json({ error: 'Initial opening float must be a non-negative number.' });
+      }
       console.error('Error opening register:', err);
       res.status(500).json({ error: 'Failed to open cash register.' });
     }
@@ -200,15 +224,22 @@ posAndSalesRouter.post(
       const { amount, reason } = req.body;
       const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
-      if (!Number.isFinite(parsedAmount) || amtCents <= 0 || !reason?.trim()) {
-        return res.status(400).json({ error: 'Positive amount and reason are required for paid-out.' });
+      if (
+        !Number.isFinite(parsedAmount)
+        || !Number.isSafeInteger(amtCents)
+        || amtCents <= 0
+        || typeof reason !== 'string'
+        || !reason.trim()
+      ) {
+        return res.status(400).json({ error: 'Provide a valid positive paid-out amount and a text reason.' });
       }
 
       const updated = await db.transaction(async (tx) => {
         const [shift] = await tx
           .select()
           .from(cashierShifts)
-          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)))
+          .for('update');
 
         if (!shift || shift.status !== 'open') {
           throw new Error('SHIFT_NOT_OPEN');
@@ -220,19 +251,20 @@ posAndSalesRouter.post(
           throw new Error('SHIFT_NOT_OWNER');
         }
 
-        const currentExpectedCents = Math.max(
-          0,
+        const currentExpectedCents =
           toCents(shift.openingFloat) +
-            toCents(shift.cashSalesTotal) -
-            toCents(shift.cashRefundsTotal) -
-            toCents(shift.paidOutsTotal)
-        );
+          toCents(shift.cashSalesTotal) -
+          toCents(shift.cashRefundsTotal) -
+          toCents(shift.paidOutsTotal);
+        if (!Number.isSafeInteger(currentExpectedCents) || currentExpectedCents < 0) {
+          throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+        }
         if (amtCents > currentExpectedCents) {
           throw new Error(`INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpectedCents)}`);
         }
 
         const nextPaidOuts = toCents(shift.paidOutsTotal) + amtCents;
-        const nextExpected = Math.max(0, currentExpectedCents - amtCents);
+        const nextExpected = currentExpectedCents - amtCents;
 
         const [saved] = await tx
           .update(cashierShifts)
@@ -270,6 +302,9 @@ posAndSalesRouter.post(
         return res.status(403).json({
           error: 'Only the assigned user who opened this register can record a drawer paid-out.',
         });
+      }
+      if (msg === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before recording a paid-out.' });
       }
       if (msg.startsWith('INSUFFICIENT_DRAWER_CASH:')) {
         const avail = msg.split(':')[1] || '0.00';
@@ -316,88 +351,109 @@ posAndSalesRouter.post(
           ? 0
           : toCents(cashSubmitted);
 
+      if (!Number.isSafeInteger(countedCents) || !Number.isSafeInteger(cashSubmittedCents)) {
+        return res.status(422).json({ error: 'Counted and submitted cash amounts must be within the supported money range.' });
+      }
+      if (varianceNotes !== undefined && varianceNotes !== null && typeof varianceNotes !== 'string') {
+        return res.status(400).json({ error: 'Variance notes must be text.' });
+      }
+
       if (cashSubmittedCents > countedCents) {
         return res.status(422).json({
           error: 'Cash submitted to authority cannot exceed physical counted cash in the drawer.',
         });
       }
 
-      const [row] = await db
-        .select({
-          shift: cashierShifts,
-          cashierName: users.fullName,
-          cashierEmail: users.email,
-        })
-        .from(cashierShifts)
-        .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-        .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+      const result = await db.transaction(async (tx) => {
+        // Lock the shift before reading its totals. Sales, refunds and paid-outs
+        // update this same row, so closing waits for in-flight drawer activity.
+        const [shift] = await tx
+          .select()
+          .from(cashierShifts)
+          .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)))
+          .for('update');
 
-      if (!row || !canAccessBranch(req, row.shift.branchId)) {
-        return res.status(404).json({ error: 'Register not found.' });
-      }
-      const shift = row.shift;
-      if (shift.status === 'closed') return res.status(409).json({ error: 'Register is already closed.' });
-      if (shift.cashierUserId !== req.dbUser!.id) {
-        const holderLabel = row.cashierName || row.cashierEmail;
-        return res.status(403).json({
-          error: `Only the assigned user who opened this register (${holderLabel}) can close it.`,
-        });
-      }
+        if (!shift || !canAccessBranch(req, shift.branchId)) {
+          throw new Error('SHIFT_NOT_FOUND');
+        }
+        if (shift.status !== 'open') throw new Error('SHIFT_ALREADY_CLOSED');
+        if (shift.cashierUserId !== req.dbUser!.id) {
+          const [holder] = await tx
+            .select({ fullName: users.fullName, email: users.email })
+            .from(users)
+            .where(eq(users.id, shift.cashierUserId));
+          throw new Error(`SHIFT_NOT_OWNER:${holder?.fullName || holder?.email || 'assigned cashier'}`);
+        }
 
-      const expectedCents = Math.max(
-        0,
-        toCents(shift.openingFloat) +
+        const expectedCents =
+          toCents(shift.openingFloat) +
           toCents(shift.cashSalesTotal) -
           toCents(shift.cashRefundsTotal) -
-          toCents(shift.paidOutsTotal)
-      );
-      const varianceCents = countedCents - expectedCents;
-      const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
-      const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
-      const cashSubmittedFormatted = fromCents(cashSubmittedCents);
-      const closingDrawerBalanceFormatted = fromCents(closingDrawerBalanceCents);
+          toCents(shift.paidOutsTotal);
+        if (!Number.isSafeInteger(expectedCents) || expectedCents < 0) {
+          throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+        }
+        const varianceCents = countedCents - expectedCents;
+        const closingDrawerBalanceCents = countedCents - cashSubmittedCents;
+        const submittedToClean = typeof submittedTo === 'string' && submittedTo.trim() ? submittedTo.trim().slice(0, 120) : null;
+        const cashSubmittedFormatted = fromCents(cashSubmittedCents);
+        const closingDrawerBalanceFormatted = fromCents(closingDrawerBalanceCents);
 
-      const [closed] = await db
-        .update(cashierShifts)
-        .set({
-          status: 'closed',
-          expectedCash: fromCents(expectedCents),
-          countedCash: fromCents(countedCents),
-          variance: fromCents(varianceCents),
-          varianceNotes: varianceNotes?.trim() || null,
-          closedAt: new Date(),
-        })
-        .where(eq(cashierShifts.id, shift.id))
-        .returning();
+        const [closed] = await tx
+          .update(cashierShifts)
+          .set({
+            status: 'closed',
+            expectedCash: fromCents(expectedCents),
+            countedCash: fromCents(countedCents),
+            variance: fromCents(varianceCents),
+            varianceNotes: varianceNotes?.trim() || null,
+            closedAt: new Date(),
+          })
+          .where(and(eq(cashierShifts.id, shift.id), eq(cashierShifts.status, 'open')))
+          .returning();
 
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId: shift.branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'SHIFT_CLOSED',
-        entityType: 'cashier_shift',
-        entityId: shift.id,
-        summary: {
-          expectedCash: closed.expectedCash,
-          countedCash: closed.countedCash,
-          variance: closed.variance,
-          varianceNotes: closed.varianceNotes,
-          cashSubmitted: cashSubmittedFormatted,
-          submittedTo: submittedToClean,
-          closingDrawerBalance: closingDrawerBalanceFormatted,
-        },
+        if (!closed) throw new Error('SHIFT_ALREADY_CLOSED');
+
+        await tx.insert(auditLogs).values({
+          tenantId,
+          branchId: shift.branchId,
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'SHIFT_CLOSED',
+          entityType: 'cashier_shift',
+          entityId: shift.id,
+          summary: {
+            expectedCash: closed.expectedCash,
+            countedCash: closed.countedCash,
+            variance: closed.variance,
+            varianceNotes: closed.varianceNotes,
+            cashSubmitted: cashSubmittedFormatted,
+            submittedTo: submittedToClean,
+            closingDrawerBalance: closingDrawerBalanceFormatted,
+          },
+        });
+
+        return { closed, cashSubmittedFormatted, submittedToClean, closingDrawerBalanceFormatted };
       });
 
       res.json({
         data: {
-          ...closed,
-          cashSubmitted: cashSubmittedFormatted,
-          submittedTo: submittedToClean,
-          closingDrawerBalance: closingDrawerBalanceFormatted,
+          ...result.closed,
+          cashSubmitted: result.cashSubmittedFormatted,
+          submittedTo: result.submittedToClean,
+          closingDrawerBalance: result.closingDrawerBalanceFormatted,
         },
       });
-    } catch (err) {
+    } catch (err: unknown) {
+      const message = (err as Error)?.message || '';
+      if (message === 'SHIFT_NOT_FOUND') return res.status(404).json({ error: 'Register not found.' });
+      if (message === 'SHIFT_ALREADY_CLOSED') return res.status(409).json({ error: 'Register is already closed.' });
+      if (message === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before closing it.' });
+      }
+      if (message.startsWith('SHIFT_NOT_OWNER:')) {
+        return res.status(403).json({ error: `Only the assigned user who opened this register (${message.slice('SHIFT_NOT_OWNER:'.length)}) can close it.` });
+      }
       console.error('Error closing register:', err);
       res.status(500).json({ error: 'Failed to close cash register.' });
     }
@@ -425,7 +481,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
         const [freshSale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, sale.id), eq(sales.tenantId, tenantId)));
+.where(and(eq(sales.id, sale.id), eq(sales.tenantId, tenantId)))
+          .for('update');
         if (!freshSale) return;
 
         let remainingSaleBalanceCents = Math.max(0, toCents(freshSale.balanceDue));
@@ -462,6 +519,15 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
 
         let customerOutstandingCents = remainingSaleBalanceCents;
         if (freshSale.customerId) {
+          // Repayments and new credit sales lock this same customer row. Taking
+          // it here keeps the outstanding-credit snapshot consistent.
+          const [lockedCustomer] = await tx
+            .select({ id: customers.id })
+            .from(customers)
+            .where(and(eq(customers.id, freshSale.customerId), eq(customers.tenantId, tenantId)))
+            .for('update');
+          if (!lockedCustomer) return;
+
           const [custSales, custRepayments] = await Promise.all([
             tx
               .select({ balanceDue: sales.balanceDue })
@@ -566,7 +632,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
                 .from(cashierShifts)
                 .where(
                   and(eq(cashierShifts.id, freshSale.shiftId), eq(cashierShifts.tenantId, tenantId))
-                );
+                )
+                .for('update');
               if (sShift && toCents(sShift.cashRefundsTotal) >= fixCents) {
                 targetShift = sShift;
               }
@@ -582,7 +649,8 @@ async function reconcileCreditReturnsForTenant(tenantId: string, branchIds?: str
                     eq(cashierShifts.cashierUserId, ret.processedBy)
                   )
                 )
-                .orderBy(desc(cashierShifts.openedAt));
+                .orderBy(desc(cashierShifts.openedAt))
+                .for('update');
               targetShift =
                 candidateShifts.find(
                   (sh) =>
@@ -820,10 +888,10 @@ posAndSalesRouter.post(
   requireTenantContext,
   requirePermission('pos:sell'),
   async (req: AuthRequest, res) => {
+    const idempotencyKey =
+      (req.headers['idempotency-key'] as string)?.trim() || req.body.idempotencyKey?.trim() || null;
     try {
       const tenant = req.tenant!;
-      const idempotencyKey =
-        (req.headers['idempotency-key'] as string)?.trim() || req.body.idempotencyKey?.trim() || null;
 
       // Idempotency check (T-007)
       if (idempotencyKey) {
@@ -889,7 +957,29 @@ posAndSalesRouter.post(
 
       res.status(201).json({ data: completedSale });
     } catch (err: unknown) {
-      const msg = (err as Error)?.message || '';
+      const dbError = err as { code?: string; constraint?: string; message?: string };
+      const msg = dbError?.message || '';
+
+      // A simultaneous request may pass the initial lookup; the unique index
+      // arbitrates the race. Return the already-created sale instead of a 500.
+      if (
+        idempotencyKey &&
+        dbError?.code === '23505' &&
+        dbError?.constraint === 'sales_tenant_idempotency_idx'
+      ) {
+        const [existingSale] = await db
+          .select()
+          .from(sales)
+          .where(and(eq(sales.tenantId, req.tenant!.id), eq(sales.idempotencyKey, idempotencyKey)));
+        if (existingSale) {
+          const items = await db.select().from(saleItems).where(eq(saleItems.saleId, existingSale.id));
+          const payList = await db.select().from(payments).where(eq(payments.saleId, existingSale.id));
+          return res.status(200).json({
+            data: { ...existingSale, items, payments: payList, deduplicated: true },
+          });
+        }
+      }
+
       if (msg === 'NO_OPEN_SHIFT') {
         return res.status(409).json({ error: 'Please open your cash register before completing sales.' });
       }
@@ -979,7 +1069,8 @@ posAndSalesRouter.patch(
         const [sale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenant.id)));
+          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenant.id)))
+          .for('update');
 
         if (!sale || !canAccessBranch(req, sale.branchId)) throw new Error('SALE_NOT_FOUND');
         if (sale.status !== 'completed') {
@@ -1032,34 +1123,33 @@ posAndSalesRouter.patch(
           const oldBaseMilli = toMilli(oldItem.baseQuantity);
           if (oldBaseMilli <= 0) continue;
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenant.id),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, oldItem.productId)
-              )
-            );
-
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({
-                tenantId: tenant.id,
-                branchId: sale.branchId,
-                productId: oldItem.productId,
-                quantity: '0.00',
-              })
-              .returning();
-          }
-
-          const restoredQtyMilli = toMilli(bal.quantity) + oldBaseMilli;
           await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId: tenant.id,
+              branchId: sale.branchId,
+              productId: oldItem.productId,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(restoredQtyMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} + ${fromMilli(oldBaseMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(
+              eq(inventoryBalances.tenantId, tenant.id),
+              eq(inventoryBalances.branchId, sale.branchId),
+              eq(inventoryBalances.productId, oldItem.productId),
+            ))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+          const restoredQtyMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId: tenant.id,
@@ -1138,33 +1228,17 @@ posAndSalesRouter.patch(
             throw new Error(`DECIMAL_QTY_DISALLOWED:${prod.name}`);
           }
 
-          let [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenant.id),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, prod.id)
-              )
-            );
-          if (!bal) {
-            [bal] = await tx
-              .insert(inventoryBalances)
-              .values({
-                tenantId: tenant.id,
-                branchId: sale.branchId,
-                productId: prod.id,
-                quantity: '0.00',
-              })
-              .returning();
-          }
-
-          const availableMilli = toMilli(bal.quantity);
-          const nextBalMilli = availableMilli - baseQtyMilli;
-          if (!tenant.allowNegativeStock && nextBalMilli < 0) {
-            throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
-          }
+          await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId: tenant.id,
+              branchId: sale.branchId,
+              productId: prod.id,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
 
           const requestedPriceCents =
             rawItem.unitPrice !== undefined && rawItem.unitPrice !== null && rawItem.unitPrice !== ''
@@ -1195,10 +1269,25 @@ posAndSalesRouter.patch(
           lineDiscountsTotalCents += lineDiscountCents;
           taxTotalCents += lineTaxCents;
 
-          await tx
+          const deductionConditions = [
+            eq(inventoryBalances.tenantId, tenant.id),
+            eq(inventoryBalances.branchId, sale.branchId),
+            eq(inventoryBalances.productId, prod.id),
+          ];
+          if (!tenant.allowNegativeStock) {
+            deductionConditions.push(sql`${inventoryBalances.quantity} >= ${fromMilli(baseQtyMilli)}`);
+          }
+          const [updatedBalance] = await tx
             .update(inventoryBalances)
-            .set({ quantity: fromMilli(nextBalMilli), updatedAt: new Date() })
-            .where(eq(inventoryBalances.id, bal.id));
+            .set({
+              quantity: sql`${inventoryBalances.quantity} - ${fromMilli(baseQtyMilli)}`,
+              updatedAt: new Date(),
+            })
+            .where(and(...deductionConditions))
+            .returning({ quantity: inventoryBalances.quantity });
+
+          if (!updatedBalance) throw new Error(`INSUFFICIENT_STOCK:${prod.name}`);
+          const nextBalMilli = toMilli(updatedBalance.quantity);
 
           await tx.insert(stockMovements).values({
             tenantId: tenant.id,
@@ -1366,7 +1455,8 @@ posAndSalesRouter.patch(
             const [linkedShift] = await tx
               .select()
               .from(cashierShifts)
-              .where(and(eq(cashierShifts.id, sale.shiftId), eq(cashierShifts.tenantId, tenant.id)));
+              .where(and(eq(cashierShifts.id, sale.shiftId), eq(cashierShifts.tenantId, tenant.id)))
+              .for('update');
 
             if (linkedShift) {
               const nextCashSalesCents = Math.max(
@@ -1613,12 +1703,16 @@ posAndSalesRouter.post(
       if (!reason?.trim() || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ error: 'Return reason and at least one item are required.' });
       }
+      if (!['cash', 'mpesa', 'bank_transfer', 'credit_note'].includes(refundMethod)) {
+        return res.status(400).json({ error: 'Select a valid refund method.' });
+      }
 
       const createdReturn = await db.transaction(async (tx) => {
         const [sale] = await tx
           .select()
           .from(sales)
-          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)));
+          .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+          .for('update');
         if (!sale) throw new Error('SALE_NOT_FOUND');
 
         const sItems = await tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id));
@@ -1688,6 +1782,15 @@ posAndSalesRouter.post(
         const saleBalanceDueCents = Math.max(0, toCents(sale.balanceDue));
         let customerOutstandingCents = saleBalanceDueCents;
         if (saleBalanceDueCents > 0 && sale.customerId) {
+          // Serialize this credit-offset decision with concurrent credit sales
+          // and customer repayments for the same customer.
+          const [lockedCustomer] = await tx
+            .select({ id: customers.id })
+            .from(customers)
+            .where(and(eq(customers.id, sale.customerId), eq(customers.tenantId, tenantId)))
+            .for('update');
+          if (!lockedCustomer) throw new Error('CUSTOMER_NOT_FOUND');
+
           const [custSales, custRepayments] = await Promise.all([
             tx
               .select({ balanceDue: sales.balanceDue })
@@ -1717,7 +1820,7 @@ posAndSalesRouter.post(
         const totalRefundCents = Math.max(0, grossReturnValueCents - creditSettledCents);
         const nextBalanceDueCents = Math.max(0, saleBalanceDueCents - creditSettledCents);
 
-        const returnNumber = `RET-${Date.now().toString().slice(-6)}`;
+        const returnNumber = `RET-${Date.now()}-${randomUUID().slice(0, 8).toUpperCase()}`;
         const [ret] = await tx
           .insert(returns)
           .values({
@@ -1753,24 +1856,35 @@ posAndSalesRouter.post(
             .set({ returnedQty: fromMilli(newReturnedMilli) })
             .where(eq(saleItems.id, line.saleItem.id));
 
-          const [bal] = await tx
-            .select()
-            .from(inventoryBalances)
-            .where(
-              and(
-                eq(inventoryBalances.tenantId, tenantId),
-                eq(inventoryBalances.branchId, sale.branchId),
-                eq(inventoryBalances.productId, line.saleItem.productId)
-              )
-            );
+          await tx
+            .insert(inventoryBalances)
+            .values({
+              tenantId,
+              branchId: sale.branchId,
+              productId: line.saleItem.productId,
+              quantity: '0.00',
+            })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
 
           if (line.condition === 'sellable') {
             // Return sellable goods to available stock (T-010)
-            const nextQtyMilli = toMilli(bal.quantity) + line.baseQtyMilli;
-            await tx
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ quantity: fromMilli(nextQtyMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                quantity: sql`${inventoryBalances.quantity} + ${fromMilli(line.baseQtyMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, sale.branchId),
+                eq(inventoryBalances.productId, line.saleItem.productId),
+              ))
+              .returning({ quantity: inventoryBalances.quantity });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const nextQtyMilli = toMilli(updatedBalance.quantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
@@ -1786,18 +1900,31 @@ posAndSalesRouter.post(
             });
           } else {
             // Damaged item moves to damaged/quarantine, NOT added to sellable stock (T-011)
-            const nextDamagedMilli = toMilli(bal.damagedQuantity) + line.baseQtyMilli;
-            await tx
+            const [updatedBalance] = await tx
               .update(inventoryBalances)
-              .set({ damagedQuantity: fromMilli(nextDamagedMilli), updatedAt: new Date() })
-              .where(eq(inventoryBalances.id, bal.id));
+              .set({
+                damagedQuantity: sql`${inventoryBalances.damagedQuantity} + ${fromMilli(line.baseQtyMilli)}`,
+                updatedAt: new Date(),
+              })
+              .where(and(
+                eq(inventoryBalances.tenantId, tenantId),
+                eq(inventoryBalances.branchId, sale.branchId),
+                eq(inventoryBalances.productId, line.saleItem.productId),
+              ))
+              .returning({
+                quantity: inventoryBalances.quantity,
+                damagedQuantity: inventoryBalances.damagedQuantity,
+              });
+
+            if (!updatedBalance) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+            const nextDamagedMilli = toMilli(updatedBalance.damagedQuantity);
 
             await tx.insert(stockMovements).values({
               tenantId,
               branchId: sale.branchId,
               productId: line.saleItem.productId,
               quantityDelta: '0.00',
-              balanceAfter: bal.quantity,
+              balanceAfter: updatedBalance.quantity,
               movementType: 'return_damaged',
               sourceType: 'return',
               sourceId: ret.id,
@@ -1846,22 +1973,24 @@ posAndSalesRouter.post(
                   eq(cashierShifts.cashierUserId, req.dbUser!.id),
                   eq(cashierShifts.status, 'open')
                 )
-              );
+              )
+              .for('update');
             if (openShift) {
-              const currentExpected = Math.max(
-                0,
+              const currentExpected =
                 toCents(openShift.openingFloat) +
-                  toCents(openShift.cashSalesTotal) -
-                  toCents(openShift.cashRefundsTotal) -
-                  toCents(openShift.paidOutsTotal)
-              );
+                toCents(openShift.cashSalesTotal) -
+                toCents(openShift.cashRefundsTotal) -
+                toCents(openShift.paidOutsTotal);
+              if (!Number.isSafeInteger(currentExpected) || currentExpected < 0) {
+                throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+              }
               if (totalRefundCents > currentExpected) {
                 throw new Error(
                   `INSUFFICIENT_DRAWER_CASH:${fromCents(currentExpected)}:${fromCents(totalRefundCents)}`
                 );
               }
               const nextRefunds = toCents(openShift.cashRefundsTotal) + totalRefundCents;
-              const nextExpected = Math.max(0, currentExpected - totalRefundCents);
+              const nextExpected = currentExpected - totalRefundCents;
               await tx
                 .update(cashierShifts)
                 .set({
@@ -1918,6 +2047,9 @@ posAndSalesRouter.post(
         return res.status(422).json({
           error: `Insufficient cash in the active drawer (available: ${avail}) for a ${needed} cash refund. A cash drawer cannot go negative — use M-Pesa, Bank Transfer, or Credit Note instead.`,
         });
+      }
+      if (msg === 'SHIFT_DRAWER_TOTALS_INVALID') {
+        return res.status(409).json({ error: 'Cash drawer totals are inconsistent or exceed the supported money range. Reconcile the shift before processing a cash refund.' });
       }
       console.error('Error processing return:', err);
       res.status(500).json({ error: 'Failed to process return.' });

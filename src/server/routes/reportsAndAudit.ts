@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { Router } from 'express';
-import { and, desc, eq, getTableColumns, getTableName, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   auditLogs,
@@ -39,15 +39,37 @@ import { AuthRequest, canAccessBranch, requireAuth, requirePermission, requireTe
 
 export const reportsAndAuditRouter = Router();
 
+const isValidReportDate = (value: string): boolean => {
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+const hasValidReportDateRange = (startDate: string, endDate: string): boolean => {
+  if (startDate && !isValidReportDate(startDate)) return false;
+  if (endDate && !isValidReportDate(endDate)) return false;
+  return !(startDate && endDate && startDate > endDate);
+};
+
 reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContext, requirePermission('reports:view'), async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
-    const branchId = (req.query.branchId as string) || '';
+    const hasInvalidQueryValue = ['branchId', 'startDate', 'endDate'].some((key) => {
+      const value = req.query[key];
+      return value !== undefined && typeof value !== 'string';
+    });
+    if (hasInvalidQueryValue) {
+      return res.status(400).json({ error: 'branchId, startDate and endDate must each be supplied as a single string value.' });
+    }
+    const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : '';
     if (branchId && !canAccessBranch(req, branchId)) {
       return res.status(403).json({ error: 'You are not assigned to this branch.' });
     }
-    const startDate = (req.query.startDate as string) || '';
-    const endDate = (req.query.endDate as string) || '';
+    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : '';
+    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : '';
+    if (!hasValidReportDateRange(startDate, endDate)) {
+      return res.status(400).json({ error: 'Report dates must be valid YYYY-MM-DD values, and startDate cannot be after endDate.' });
+    }
 
     const allSales = await db
       .select()
@@ -56,6 +78,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       .orderBy(desc(sales.createdAt));
 
     const filteredSales = allSales.filter((s) => {
+      if (s.status === 'voided') return false;
       if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
       const d = s.createdAt.toISOString().slice(0, 10);
       if (startDate && d < startDate) return false;
@@ -170,6 +193,24 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       cur.unitsBase += toMilli(si.baseQuantity);
       prodAgg.set(si.productId, cur);
     }
+    // Rank products by net revenue after returns in the selected reporting period.
+    // Returns may belong to sales made before the selected period, so create a
+    // return-only row when the original sale is outside the filtered sales set.
+    for (const ri of filteredReturnItems) {
+      let product = prodAgg.get(ri.productId);
+      if (!product) {
+        const originalSaleItem = sItemMap.get(ri.saleItemId);
+        product = {
+          productId: ri.productId,
+          name: originalSaleItem?.productName || 'Unknown product',
+          revenueCents: 0,
+          unitsBase: 0,
+        };
+        prodAgg.set(ri.productId, product);
+      }
+      product.revenueCents -= toCents(ri.refundLineAmount);
+      product.unitsBase -= toMilli(ri.baseQuantity);
+    }
     const topProducts = Array.from(prodAgg.values())
       .sort((a, b) => b.revenueCents - a.revenueCents)
       .slice(0, 6)
@@ -182,7 +223,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     // Payment breakdown
     const allPayments = await db.select().from(payments).where(eq(payments.tenantId, tenantId));
-    const salePayments = allPayments.filter((p) => p.saleId && saleIds.has(p.saleId) && p.paymentType === 'sale_payment');
+    const salePayments = allPayments.filter((p) => p.saleId && saleIds.has(p.saleId) && p.paymentType === 'sale_payment' && p.status === 'settled');
     const paymentMixMap = new Map<string, number>();
     for (const p of salePayments) {
       paymentMixMap.set(p.method, (paymentMixMap.get(p.method) || 0) + toCents(p.amount));
@@ -194,13 +235,22 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
 
     // Pending POs
     const pos = await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId));
-    const openPOs = pos.filter((po) => (!branchId || po.branchId === branchId) && (po.status === 'open' || po.status === 'partial'));
+    const openPOs = pos.filter((po) => (branchId ? po.branchId === branchId : canAccessBranch(req, po.branchId)) && (po.status === 'open' || po.status === 'partial'));
 
     // Recent audit activity
     const recentActivity = await db
       .select()
       .from(auditLogs)
-      .where(eq(auditLogs.tenantId, tenantId))
+      .where(and(
+        eq(auditLogs.tenantId, tenantId),
+        ...(branchId
+          ? [or(eq(auditLogs.branchId, branchId), isNull(auditLogs.branchId))!]
+          : req.branchAccessAll
+            ? []
+            : [req.branchIds?.length
+                ? or(inArray(auditLogs.branchId, req.branchIds), isNull(auditLogs.branchId))!
+                : isNull(auditLogs.branchId)])
+      ))
       .orderBy(desc(auditLogs.createdAt))
       .limit(10);
 
@@ -242,15 +292,26 @@ reportsAndAuditRouter.get(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenant!.id;
-      const branchId = (req.query.branchId as string) || '';
+      const hasInvalidQueryValue = ['branchId', 'startDate', 'endDate'].some((key) => {
+        const value = req.query[key];
+        return value !== undefined && typeof value !== 'string';
+      });
+      if (hasInvalidQueryValue) {
+        return res.status(400).json({ error: 'branchId, startDate and endDate must each be supplied as a single string value.' });
+      }
+      const branchId = typeof req.query.branchId === 'string' ? req.query.branchId : '';
       if (branchId && !canAccessBranch(req, branchId)) {
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
-      const startDate = (req.query.startDate as string) || '';
-      const endDate = (req.query.endDate as string) || '';
+      const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : '';
+      const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : '';
+      if (!hasValidReportDateRange(startDate, endDate)) {
+        return res.status(400).json({ error: 'Report dates must be valid YYYY-MM-DD values, and startDate cannot be after endDate.' });
+      }
 
       const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
       const filteredSales = allSales.filter((s) => {
+        if (s.status === 'voided') return false;
         if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
         const d = s.createdAt.toISOString().slice(0, 10);
         if (startDate && d < startDate) return false;
@@ -315,13 +376,30 @@ reportsAndAuditRouter.get(
 
       for (const ri of scopedRItems) {
         const orig = sItemMap.get(ri.saleItemId);
-        const cur = byProduct.get(ri.productId);
-        if (cur) {
-          cur.baseQtyReturnedMilli += toMilli(ri.baseQuantity);
-          cur.returnsCents += toCents(ri.refundLineAmount);
-          const costSnap = orig ? toCents(orig.costSnapshot) : 0;
-          cur.costCents -= multiplyQtyByMoney(toMilli(ri.baseQuantity), costSnap);
+        let cur = byProduct.get(ri.productId);
+
+        // A return can occur in this reporting period even when its original
+        // sale was in an earlier period. Keep that return visible as a
+        // return-only product row instead of silently dropping its value.
+        if (!cur) {
+          const prod = pMap.get(ri.productId);
+          cur = {
+            productId: ri.productId,
+            sku: prod?.sku || '-',
+            name: orig?.productName || prod?.name || 'Unknown product',
+            baseQtySoldMilli: 0,
+            baseQtyReturnedMilli: 0,
+            grossRevenueCents: 0,
+            returnsCents: 0,
+            costCents: 0,
+          };
+          byProduct.set(ri.productId, cur);
         }
+
+        cur.baseQtyReturnedMilli += toMilli(ri.baseQuantity);
+        cur.returnsCents += toCents(ri.refundLineAmount);
+        const costSnap = orig ? toCents(orig.costSnapshot) : 0;
+        cur.costCents -= multiplyQtyByMoney(toMilli(ri.baseQuantity), costSnap);
       }
 
       const rows = Array.from(byProduct.values()).map((r) => {
