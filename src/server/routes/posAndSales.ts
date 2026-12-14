@@ -152,10 +152,16 @@ posAndSalesRouter.post(
           floatCents = Math.max(0, toCents(nextFloatInfo.openingFloat));
         } else {
           const parsedInitial = Number(openingFloat);
-          if (!Number.isFinite(parsedInitial) || parsedInitial < 0) {
+          const initialFloatCents = toCents(openingFloat);
+          if (
+            !Number.isFinite(parsedInitial)
+            || parsedInitial < 0
+            || !Number.isSafeInteger(initialFloatCents)
+            || initialFloatCents < 0
+          ) {
             throw new Error('INVALID_OPENING_FLOAT');
           }
-          floatCents = Math.max(0, toCents(openingFloat));
+          floatCents = initialFloatCents;
         }
 
         const [createdShift] = await tx
