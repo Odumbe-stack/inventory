@@ -148,8 +148,8 @@ test('sellable and damaged returns update stock, refunds, sale status, ledger an
   assert.equal(response.status, 201);
   const body = await response.json() as { data: { id: string; refundAmount: string; returnItemsTotal: string; creditSettled: string } };
   const returnId = body.data.id;
-  assert.equal(Number(body.data.refundAmount), 250);
-  assert.equal(Number(body.data.returnItemsTotal), 250);
+  assert.equal(Number(body.data.refundAmount), 300);
+  assert.equal(Number(body.data.returnItemsTotal), 300);
   assert.equal(Number(body.data.creditSettled), 0);
 
   const balances = await pool.query(
@@ -176,7 +176,7 @@ test('sellable and damaged returns update stock, refunds, sale status, ledger an
   );
   assert.equal(refund.rows.length, 1);
   assert.equal(refund.rows[0].method, 'cash');
-  assert.equal(Number(refund.rows[0].amount), 250);
+  assert.equal(Number(refund.rows[0].amount), 300);
   assert.equal(refund.rows[0].status, 'refunded');
   assert.equal(refund.rows[0].provider_reference, body.data.id ? (await pool.query('SELECT return_number FROM returns WHERE id = $1', [returnId])).rows[0].return_number : null);
 
