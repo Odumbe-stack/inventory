@@ -552,11 +552,12 @@ test('POS API enforces authentication, permission, tenant and branch boundaries'
   assert.equal(context.branchAccessAll, false);
   assert.deepEqual(context.branchIds, [otherBranchId]);
   assert.ok(context.permissions.includes('pos:sell'));
-  const wrongBranch = await fetch(`${baseUrl}/sales`, {
-    method: 'POST', headers: branchLimitedHeaders, body: JSON.stringify(body),
-  });
-  const wrongBranchBody = await wrongBranch.json() as { error?: string };
-  assert.equal(wrongBranch.status, 403, JSON.stringify(wrongBranchBody));
+  await pool.query(
+    "INSERT INTO mpesa_payment_intents (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id, status) VALUES ($1, $2, $3, '254712345678', '75.00', 'HIMS-BRANCH-SCOPE', 'ws_CO_BRANCH_SCOPE_001', 'pending')",
+    [tenantId, branchId, ownerDbId],
+  );
+  const wrongBranch = await fetch(`${baseUrl}/mpesa/intents/ws_CO_BRANCH_SCOPE_001`, { headers: branchLimitedHeaders });
+  assert.equal(wrongBranch.status, 404);
 
   const wrongTenant = await fetch(`${baseUrl}/sales`, {
     method: 'POST',
