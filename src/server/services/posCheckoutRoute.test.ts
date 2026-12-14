@@ -125,10 +125,12 @@ before(async () => {
 
   const { posAndSalesRouter } = await import('../routes/posAndSales.ts');
   const { mpesaRouter } = await import('../routes/mpesa.ts');
+  const { requireAuth, requireTenantContext } = await import('../middleware.ts');
   const app = express();
   app.use(express.json());
   app.use(posAndSalesRouter);
   app.use(mpesaRouter);
+  app.get('/__test/context', requireAuth, requireTenantContext, (req: any, res) => res.json({ role: req.effectiveRole, branchAccessAll: req.branchAccessAll, branchIds: req.branchIds, permissions: req.permissions }));
   server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -544,10 +546,17 @@ test('POS API enforces authentication, permission, tenant and branch boundaries'
     ...authHeaders,
     authorization: 'Bearer pos-checkout-branch-token',
   };
+  const contextResponse = await fetch(`${baseUrl}/__test/context`, { headers: branchLimitedHeaders });
+  const context = await contextResponse.json() as { role: string; branchAccessAll: boolean; branchIds: string[]; permissions: string[] };
+  assert.equal(context.role, 'cashier');
+  assert.equal(context.branchAccessAll, false);
+  assert.deepEqual(context.branchIds, [otherBranchId]);
+  assert.ok(context.permissions.includes('pos:sell'));
   const wrongBranch = await fetch(`${baseUrl}/sales`, {
     method: 'POST', headers: branchLimitedHeaders, body: JSON.stringify(body),
   });
-  assert.equal(wrongBranch.status, 403);
+  const wrongBranchBody = await wrongBranch.json() as { error?: string };
+  assert.equal(wrongBranch.status, 403, JSON.stringify(wrongBranchBody));
 
   const wrongTenant = await fetch(`${baseUrl}/sales`, {
     method: 'POST',
