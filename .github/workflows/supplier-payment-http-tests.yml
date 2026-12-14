@@ -58,6 +58,8 @@ on:
       - 'src/server/services/posCheckoutRoute.test.ts'
       - 'src/server/services/posBranchAccessRoute.test.ts'
       - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
+      - 'src/server/services/reportsInventoryProfitRoute.test.ts'
+      - 'src/server/services/adminSqlConsoleGuardRoute.test.ts'
       - 'src/db/**'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
