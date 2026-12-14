@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { createServer, type Server } from 'node:http';
 import { Pool } from 'pg';
+import { ensureSchemaUpgrades } from '../../db/index.ts';
 
 const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error('TEST_DATABASE_URL must point to an isolated PostgreSQL test database.');
@@ -63,6 +64,7 @@ before(async () => {
      RETURNING id`,
     [tenantId, staff.rows[0].id],
   );
+  await ensureSchemaUpgrades();
   await pool.query(
     'INSERT INTO tenant_user_branches (tenant_id, tenant_user_id, branch_id) VALUES ($1, $2, $3)',
     [tenantId, membership.rows[0].id, assignedBranchId],
