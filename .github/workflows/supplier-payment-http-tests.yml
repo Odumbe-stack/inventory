@@ -15,6 +15,7 @@ on:
       - 'src/server/services/salesReturnRoute.test.ts'
       - 'src/server/services/posCheckoutRoute.test.ts'
       - 'src/server/services/posBranchAccessRoute.test.ts'
+      - 'src/server/services/productCatalogueRoute.test.ts'
       - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
@@ -35,6 +36,7 @@ on:
       - test/purchase-order-goods-receipt
       - test/direct-purchase-transaction
       - test/pos-branch-access-isolation
+      - test/product-catalogue-integrity
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
