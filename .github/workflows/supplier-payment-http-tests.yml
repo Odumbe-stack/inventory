@@ -1,4 +1,4 @@
-name: Supplier payment HTTP integration checks
+name: Phase 4 inventory and supplier integration checks
 
 on:
   pull_request:
@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - 'src/server/routes/purchasingAndContacts.ts'
+      - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/middleware.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/supplierPaymentIdempotency.test.ts'
+      - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
       - 'bun.lock'
@@ -17,13 +19,15 @@ on:
   push:
     branches:
       - test/supplier-payment-authenticated
+      - test/inventory-adjustment-route
     paths:
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
+      - 'src/server/services/inventoryAdjustmentRoute.test.ts'
       - '.github/workflows/supplier-payment-http-tests.yml'
 
 jobs:
-  supplier-payment-http:
+  phase-4-integration:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -54,7 +58,7 @@ jobs:
         run: bun install
       - name: Create isolated PostgreSQL schema
         run: bunx drizzle-kit push --config=src/db/drizzle.config.ts --force
-      - name: Run supplier payment and PostgreSQL tests
+      - name: Run integration and PostgreSQL tests
         run: bun run test
       - name: TypeScript check
         run: bun run lint
