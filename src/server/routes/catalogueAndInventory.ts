@@ -721,7 +721,8 @@ catalogueAndInventoryRouter.post(
       if ((err as Error)?.message === 'INVALID_UNIT_CONVERSION') {
         return res.status(422).json({ error: 'Unit conversion factor must be positive and price non-negative.' });
       }
-      if ((err as { code?: string })?.code === '23505') {
+      const pgError = err as { code?: string; cause?: { code?: string } };
+      if (pgError.code === '23505' || pgError.cause?.code === '23505') {
         return res.status(409).json({ error: 'A product with this SKU already exists in this business.' });
       }
       console.error('Error creating product:', err);
