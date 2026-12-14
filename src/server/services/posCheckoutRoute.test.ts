@@ -81,7 +81,7 @@ before(async () => {
     "INSERT INTO users (uid, email, full_name) VALUES ($1, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission') RETURNING id",
     [noPosUid],
   );
-  const noPosMembership = await pool.query(
+  await pool.query(
     "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission', 'cashier', '[\\"sales:view\\"]'::jsonb, true, true, 'active') RETURNING id",
     [tenantId, noPosUser.rows[0].id],
   );
