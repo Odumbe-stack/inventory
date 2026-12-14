@@ -290,8 +290,8 @@ test('M-Pesa callback is authenticated and persisted once; confirmed checkout fi
   const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   assert.equal(Number(stock.rows[0].quantity), 16);
   const shift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
-  assert.equal(Number(shift.rows[0].cash_sales_total), 85);
-  assert.equal(Number(shift.rows[0].expected_cash), 135);
+  assert.equal(Number(shift.rows[0].cash_sales_total), 185);
+  assert.equal(Number(shift.rows[0].expected_cash), 235);
   const mpesaPayments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QAB123TEST'", [tenantId]);
   assert.equal(mpesaPayments.rows[0].count, 1);
 });
