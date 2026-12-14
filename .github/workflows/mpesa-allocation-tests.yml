@@ -1,9 +1,10 @@
-name: M-Pesa allocation tests
+name: Phase 3 transactional integrity checks
 
 on:
   push:
     branches:
       - feature/mpesa-paybill-c2b
+      - phase-3/atomic-pos-stock-deduction
   pull_request:
     branches:
       - main
