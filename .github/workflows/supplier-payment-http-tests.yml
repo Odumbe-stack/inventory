@@ -5,6 +5,10 @@ on:
     branches:
       - main
     paths:
+      - 'api/index.ts'
+      - 'server.ts'
+      - 'src/server/services/productionSecurityHeaders.test.ts'
+      - 'src/server/securityHeaders.ts'
       - 'src/server/routes/purchasingAndContacts.ts'
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/middleware.ts'
@@ -49,7 +53,12 @@ on:
       - test/cashier-shift-lifecycle
       - test/reports-inventory-profit-integrity
       - test/admin-sql-console-production-guard
+      - test/production-security-headers
     paths:
+      - 'api/index.ts'
+      - 'server.ts'
+      - 'src/server/services/productionSecurityHeaders.test.ts'
+      - 'src/server/securityHeaders.ts'
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
