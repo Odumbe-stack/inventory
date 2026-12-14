@@ -96,7 +96,8 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
         eq(cashierShifts.cashierUserId, actorUser.id),
         eq(cashierShifts.status, 'open')
       )
-    );
+    )
+    .for('update');
 
   if (tenant.enableShifts && !openShift) {
     throw new Error('NO_OPEN_SHIFT');
@@ -107,7 +108,8 @@ export async function executeSaleInTransaction(tx: DbTransaction, params: Execut
     const [c] = await tx
       .select()
       .from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenant.id)));
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenant.id)))
+      .for('update');
     if (!c) throw new Error('CUSTOMER_NOT_FOUND');
     customerRecord = c;
   }
