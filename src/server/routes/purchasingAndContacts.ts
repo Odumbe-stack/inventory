@@ -985,6 +985,11 @@ purchasingAndContactsRouter.post(
             .for('update');
           if (!po) throw new Error('PO_NOT_FOUND');
           if (!canAccessBranch(req, po.branchId)) throw new Error('BRANCH_ACCESS_DENIED');
+          if (po.supplierId !== supplierId) throw new Error('PO_SUPPLIER_MISMATCH');
+
+          const outstandingCents = Math.max(0, toCents(po.receivedAmount) - toCents(po.paidAmount));
+          if (amtCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_OUTSTANDING');
+
           linkedPoId = po.id;
           linkedPoBranchId = po.branchId;
         }
@@ -1031,6 +1036,8 @@ purchasingAndContactsRouter.post(
       const message = (err as Error)?.message;
       if (message === 'PO_NOT_FOUND') return res.status(404).json({ error: 'Purchase order not found.' });
       if (message === 'BRANCH_ACCESS_DENIED') return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      if (message === 'PO_SUPPLIER_MISMATCH') return res.status(422).json({ error: 'The selected purchase order belongs to a different supplier.' });
+      if (message === 'PAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Payment exceeds the remaining received value on this purchase order.' });
       console.error('Error recording supplier payment:', err);
       res.status(500).json({ error: 'Failed to record supplier payment.' });
     }
@@ -1240,31 +1247,35 @@ purchasingAndContactsRouter.post(
         return res.status(403).json({ error: 'You are not assigned to this branch.' });
       }
 
-      const [created] = await db
-        .insert(expenses)
-        .values({
+      const created = await db.transaction(async (tx) => {
+        const [expense] = await tx
+          .insert(expenses)
+          .values({
+            tenantId,
+            branchId,
+            category: category.trim(),
+            payee: payee.trim(),
+            amount: fromCents(amtCents),
+            paymentMethod,
+            expenseDate,
+            description: description?.trim() || null,
+            attachmentRef: attachmentRef?.trim() || null,
+            recordedBy: req.dbUser!.id,
+          })
+          .returning();
+
+        await tx.insert(auditLogs).values({
           tenantId,
           branchId,
-          category: category.trim(),
-          payee: payee.trim(),
-          amount: fromCents(amtCents),
-          paymentMethod,
-          expenseDate,
-          description: description?.trim() || null,
-          attachmentRef: attachmentRef?.trim() || null,
-          recordedBy: req.dbUser!.id,
-        })
-        .returning();
+          actorUserId: req.dbUser!.id,
+          actorEmail: req.dbUser!.email,
+          action: 'EXPENSE_RECORDED',
+          entityType: 'expense',
+          entityId: expense.id,
+          summary: { category: expense.category, payee: expense.payee, amount: expense.amount },
+        });
 
-      await db.insert(auditLogs).values({
-        tenantId,
-        branchId,
-        actorUserId: req.dbUser!.id,
-        actorEmail: req.dbUser!.email,
-        action: 'EXPENSE_RECORDED',
-        entityType: 'expense',
-        entityId: created.id,
-        summary: { category: created.category, payee: created.payee, amount: created.amount },
+        return expense;
       });
 
       res.status(201).json({ data: created });
