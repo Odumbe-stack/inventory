@@ -218,8 +218,14 @@ posAndSalesRouter.post(
       const { amount, reason } = req.body;
       const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
-      if (!Number.isFinite(parsedAmount) || amtCents <= 0 || !reason?.trim()) {
-        return res.status(400).json({ error: 'Positive amount and reason are required for paid-out.' });
+      if (
+        !Number.isFinite(parsedAmount)
+        || !Number.isSafeInteger(amtCents)
+        || amtCents <= 0
+        || typeof reason !== 'string'
+        || !reason.trim()
+      ) {
+        return res.status(400).json({ error: 'Provide a valid positive paid-out amount and a text reason.' });
       }
 
       const updated = await db.transaction(async (tx) => {
