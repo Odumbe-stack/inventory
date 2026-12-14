@@ -212,6 +212,50 @@ posAndSalesRouter.post(
   }
 );
 
+posAndSalesRouter.get(
+  '/shifts/:id/paid-outs',
+  requireAuth,
+  requireTenantContext,
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenant!.id;
+      const shiftId = req.params.id;
+      const [shift] = await db
+        .select({ id: cashierShifts.id, branchId: cashierShifts.branchId })
+        .from(cashierShifts)
+        .where(and(eq(cashierShifts.id, shiftId), eq(cashierShifts.tenantId, tenantId)));
+      if (!shift) return res.status(404).json({ error: 'Cash register shift not found.' });
+      if (!canAccessBranch(req, shift.branchId)) {
+        return res.status(403).json({ error: 'You are not assigned to this branch.' });
+      }
+
+      const rows = await db
+        .select({
+          id: auditLogs.id,
+          amount: sql<string>`COALESCE(audit_logs.summary->>'amount', '0.00')`,
+          reason: sql<string>`COALESCE(audit_logs.summary->>'reason', '')`,
+          createdAt: auditLogs.createdAt,
+          recordedBy: auditLogs.actorEmail,
+          recordedByName: users.fullName,
+        })
+        .from(auditLogs)
+        .leftJoin(users, eq(auditLogs.actorUserId, users.id))
+        .where(and(
+          eq(auditLogs.tenantId, tenantId),
+          eq(auditLogs.branchId, shift.branchId),
+          eq(auditLogs.entityType, 'cashier_shift'),
+          eq(auditLogs.entityId, shiftId),
+          eq(auditLogs.action, 'SHIFT_PAID_OUT')
+        ))
+        .orderBy(desc(auditLogs.createdAt));
+      res.json({ data: rows });
+    } catch (err) {
+      console.error('Error loading paid-out history:', err);
+      res.status(500).json({ error: 'Failed to load paid-out history.' });
+    }
+  }
+);
+
 posAndSalesRouter.post(
   '/shifts/:id/paid-out',
   requireAuth,
