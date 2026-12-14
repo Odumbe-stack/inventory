@@ -187,9 +187,20 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       prodAgg.set(si.productId, cur);
     }
     // Rank products by net revenue after returns in the selected reporting period.
+    // Returns may belong to sales made before the selected period, so create a
+    // return-only row when the original sale is outside the filtered sales set.
     for (const ri of filteredReturnItems) {
-      const product = prodAgg.get(ri.productId);
-      if (!product) continue;
+      let product = prodAgg.get(ri.productId);
+      if (!product) {
+        const originalSaleItem = sItemMap.get(ri.saleItemId);
+        product = {
+          productId: ri.productId,
+          name: originalSaleItem?.productName || 'Unknown product',
+          revenueCents: 0,
+          unitsBase: 0,
+        };
+        prodAgg.set(ri.productId, product);
+      }
       product.revenueCents -= toCents(ri.refundLineAmount);
       product.unitsBase -= toMilli(ri.baseQuantity);
     }
