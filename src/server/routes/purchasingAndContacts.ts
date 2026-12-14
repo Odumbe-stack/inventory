@@ -957,20 +957,23 @@ purchasingAndContactsRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenant!.id;
-      const { supplierId, purchaseOrderId, amount, method = 'bank_transfer', reference, notes } = req.body;
+      const { supplierId, purchaseOrderId, amount, method = 'bank_transfer', reference, notes, idempotencyKey } = req.body;
       const parsedAmount = Number(amount);
       const amtCents = toCents(amount);
       const allowedPaymentMethods = new Set(['cash', 'mpesa', 'bank_transfer', 'cheque']);
+      const normalizedReference = cleanOptionalStr(reference);
+      const normalizedNotes = cleanOptionalStr(notes);
 
       if (
         typeof supplierId !== 'string' || !UUID_REGEX.test(supplierId)
         || (purchaseOrderId !== undefined && purchaseOrderId !== null && (typeof purchaseOrderId !== 'string' || !UUID_REGEX.test(purchaseOrderId)))
+        || typeof idempotencyKey !== 'string' || !UUID_REGEX.test(idempotencyKey)
         || !Number.isFinite(parsedAmount) || !Number.isSafeInteger(amtCents) || amtCents <= 0
         || typeof method !== 'string' || !allowedPaymentMethods.has(method)
         || (reference !== undefined && reference !== null && typeof reference !== 'string')
         || (notes !== undefined && notes !== null && typeof notes !== 'string')
       ) {
-        return res.status(400).json({ error: 'Provide a valid supplier, positive payment amount, supported payment method, and valid optional reference/notes.' });
+        return res.status(400).json({ error: 'Provide a valid supplier, positive payment amount, supported payment method, optional reference/notes, and a valid idempotency key.' });
       }
 
       const [sup] = await db
@@ -983,7 +986,7 @@ purchasingAndContactsRouter.post(
         return res.status(403).json({ error: 'Select a purchase order from one of your assigned branches.' });
       }
 
-      const payment = await db.transaction(async (tx) => {
+      const result = await db.transaction(async (tx) => {
         let linkedPoId: string | null = null;
         let linkedPoBranchId: string | null = null;
         if (purchaseOrderId) {
@@ -995,12 +998,38 @@ purchasingAndContactsRouter.post(
           if (!po) throw new Error('PO_NOT_FOUND');
           if (!canAccessBranch(req, po.branchId)) throw new Error('BRANCH_ACCESS_DENIED');
           if (po.supplierId !== supplierId) throw new Error('PO_SUPPLIER_MISMATCH');
-
-          const outstandingCents = Math.max(0, toCents(po.receivedAmount) - toCents(po.paidAmount));
-          if (amtCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_OUTSTANDING');
-
           linkedPoId = po.id;
           linkedPoBranchId = po.branchId;
+        }
+
+        const matchesRequest = (existing: typeof supplierPayments.$inferSelect) =>
+          existing.supplierId === supplierId
+          && existing.purchaseOrderId === linkedPoId
+          && toCents(existing.amount) === amtCents
+          && existing.method === method
+          && (existing.reference || null) === normalizedReference
+          && (existing.notes || null) === normalizedNotes;
+
+        const [prior] = await tx
+          .select()
+          .from(supplierPayments)
+          .where(and(
+            eq(supplierPayments.tenantId, tenantId),
+            eq(supplierPayments.idempotencyKey, idempotencyKey)
+          ));
+        if (prior) {
+          if (!matchesRequest(prior)) throw new Error('IDEMPOTENCY_KEY_REUSED');
+          return { payment: prior, duplicate: true };
+        }
+
+        if (linkedPoId) {
+          const [po] = await tx
+            .select()
+            .from(purchaseOrders)
+            .where(and(eq(purchaseOrders.id, linkedPoId), eq(purchaseOrders.tenantId, tenantId)));
+          if (!po) throw new Error('PO_NOT_FOUND');
+          const outstandingCents = Math.max(0, toCents(po.receivedAmount) - toCents(po.paidAmount));
+          if (amtCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_OUTSTANDING');
         }
 
         const [sp] = await tx
@@ -1011,11 +1040,28 @@ purchasingAndContactsRouter.post(
             purchaseOrderId: linkedPoId,
             amount: fromCents(amtCents),
             method,
-            reference: reference?.trim() || null,
-            notes: notes?.trim() || null,
+            reference: normalizedReference,
+            notes: normalizedNotes,
+            idempotencyKey,
             paidBy: req.dbUser!.id,
           })
+          .onConflictDoNothing({
+            target: [supplierPayments.tenantId, supplierPayments.idempotencyKey],
+          })
           .returning();
+
+        if (!sp) {
+          const [concurrentPrior] = await tx
+            .select()
+            .from(supplierPayments)
+            .where(and(
+              eq(supplierPayments.tenantId, tenantId),
+              eq(supplierPayments.idempotencyKey, idempotencyKey)
+            ));
+          if (!concurrentPrior) throw new Error('IDEMPOTENCY_CONFLICT_RETRY');
+          if (!matchesRequest(concurrentPrior)) throw new Error('IDEMPOTENCY_KEY_REUSED');
+          return { payment: concurrentPrior, duplicate: true };
+        }
 
         if (linkedPoId) {
           await tx
@@ -1037,16 +1083,18 @@ purchasingAndContactsRouter.post(
           summary: { supplier: sup.name, amount: sp.amount, method },
         });
 
-        return sp;
+        return { payment: sp, duplicate: false };
       });
 
-      res.status(201).json({ data: payment });
+      res.status(result.duplicate ? 200 : 201).json({ data: result.payment, duplicate: result.duplicate });
     } catch (err) {
       const message = (err as Error)?.message;
       if (message === 'PO_NOT_FOUND') return res.status(404).json({ error: 'Purchase order not found.' });
       if (message === 'BRANCH_ACCESS_DENIED') return res.status(403).json({ error: 'You are not assigned to this branch.' });
       if (message === 'PO_SUPPLIER_MISMATCH') return res.status(422).json({ error: 'The selected purchase order belongs to a different supplier.' });
       if (message === 'PAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Payment exceeds the remaining received value on this purchase order.' });
+      if (message === 'IDEMPOTENCY_KEY_REUSED') return res.status(409).json({ error: 'This idempotency key was already used for a different payment. Start a new payment attempt.' });
+      if (message === 'IDEMPOTENCY_CONFLICT_RETRY') return res.status(409).json({ error: 'A payment with this key is being processed. Retry the same request.' });
       console.error('Error recording supplier payment:', err);
       res.status(500).json({ error: 'Failed to record supplier payment.' });
     }
