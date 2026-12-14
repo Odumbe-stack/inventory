@@ -1,0 +1,297 @@
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { createServer, type Server } from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
+import { Pool } from 'pg';
+
+const databaseUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
+if (!databaseUrl) throw new Error('TEST_DATABASE_URL must point to an isolated PostgreSQL test database.');
+
+process.env.DATABASE_URL = databaseUrl;
+process.env.DATABASE_SSL = 'false';
+process.env.SUPABASE_URL = 'https://pos-checkout-test.supabase.co';
+process.env.SUPABASE_ANON_KEY = 'pos-checkout-test-anon-key';
+
+const tenantId = 'a7111111-7111-4111-8111-111111111111';
+const branchId = 'b7111111-7111-4111-8111-111111111111';
+const unitId = 'c7111111-7111-4111-8111-111111111111';
+const productId = 'd7111111-7111-4111-8111-111111111111';
+const customerId = 'e7111111-7111-4111-8111-111111111111';
+const shiftId = 'f7111111-7111-4111-8111-111111111111';
+const ownerUid = 'a8111111-8111-4111-8111-111111111111';
+const checkoutRequestId = 'ws_CO_POS_CHECKOUT_TEST_001';
+const callbackToken = randomBytes(32).toString('hex');
+
+let pool: Pool;
+let server: Server;
+let baseUrl: string;
+let ownerDbId: number;
+let originalFetch: typeof globalThis.fetch;
+
+before(async () => {
+  pool = new Pool({ connectionString: databaseUrl, ssl: false });
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (url.hostname === 'pos-checkout-test.supabase.co' && url.pathname.endsWith('/auth/v1/user')) {
+      return new Response(JSON.stringify({
+        id: ownerUid,
+        email: 'owner@pos-checkout.test',
+        user_metadata: { full_name: 'POS Checkout Test Owner' },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return originalFetch(input, init);
+  }) as typeof globalThis.fetch;
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS mpesa_payment_intents (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+      branch_id uuid NOT NULL REFERENCES branches(id) ON DELETE RESTRICT,
+      created_by integer REFERENCES users(id) ON DELETE SET NULL,
+      phone_number text NOT NULL,
+      amount numeric(18,2) NOT NULL,
+      account_reference text NOT NULL,
+      checkout_request_id text UNIQUE,
+      merchant_request_id text,
+      result_code integer,
+      result_description text,
+      mpesa_receipt_number text,
+      transaction_date text,
+      callback_payload jsonb,
+      checkout_payload jsonb,
+      sale_id uuid REFERENCES sales(id) ON DELETE SET NULL,
+      status text NOT NULL DEFAULT 'pending',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      callback_token_hash text
+    )
+  `);
+
+  await pool.query(
+    "INSERT INTO tenants (id, name, slug, allow_negative_stock, tax_rate, enable_shifts) VALUES ($1, 'POS Checkout Test', 'pos-checkout-test', false, '0.00', true)",
+    [tenantId],
+  );
+  await pool.query(
+    "INSERT INTO branches (id, tenant_id, name, code) VALUES ($1, $2, 'POS Checkout Test Branch', 'PCT1')",
+    [branchId, tenantId],
+  );
+  const owner = await pool.query(
+    "INSERT INTO users (uid, email, full_name) VALUES ($1, 'owner@pos-checkout.test', 'POS Checkout Test Owner') RETURNING id",
+    [ownerUid],
+  );
+  ownerDbId = owner.rows[0].id;
+  await pool.query(
+    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, status) VALUES ($1, $2, 'owner@pos-checkout.test', 'POS Checkout Test Owner', 'owner', '[]'::jsonb, 'active')",
+    [tenantId, ownerDbId],
+  );
+  await pool.query(
+    "INSERT INTO units_of_measure (id, tenant_id, code, name, precision) VALUES ($1, $2, 'EA', 'Each', 0)",
+    [unitId, tenantId],
+  );
+  await pool.query(
+    "INSERT INTO products (id, tenant_id, sku, name, base_unit_id, selling_price, purchase_cost, taxable, allow_decimal_quantity) VALUES ($1, $2, 'POS-TEST-001', 'Checkout Test Product', $3, '100.00', '60.00', false, false)",
+    [productId, tenantId, unitId],
+  );
+  await pool.query(
+    "INSERT INTO product_units (tenant_id, product_id, unit_id, base_factor, selling_price, is_default_sale_unit) VALUES ($1, $2, $3, '1.000', '100.00', true)",
+    [tenantId, productId, unitId],
+  );
+  await pool.query(
+    "INSERT INTO inventory_balances (tenant_id, branch_id, product_id, quantity) VALUES ($1, $2, $3, '20.000')",
+    [tenantId, branchId, productId],
+  );
+  await pool.query(
+    "INSERT INTO customers (id, tenant_id, name, credit_limit, allow_credit) VALUES ($1, $2, 'Checkout Credit Customer', '500.00', true)",
+    [customerId, tenantId],
+  );
+  await pool.query(
+    "INSERT INTO cashier_shifts (id, tenant_id, branch_id, cashier_user_id, status, opening_float, cash_sales_total, cash_refunds_total, paid_outs_total, expected_cash) VALUES ($1, $2, $3, $4, 'open', '50.00', '0.00', '0.00', '0.00', '50.00')",
+    [shiftId, tenantId, branchId, ownerDbId],
+  );
+
+  const { posAndSalesRouter } = await import('../routes/posAndSales.ts');
+  const { mpesaRouter } = await import('../routes/mpesa.ts');
+  const app = express();
+  app.use(express.json());
+  app.use(posAndSalesRouter);
+  app.use(mpesaRouter);
+  server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  baseUrl = `http://127.0.0.1:${address.port}`;
+});
+
+after(async () => {
+  if (server) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  if (pool) {
+    await pool.query('DELETE FROM audit_logs WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM payments WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM mpesa_payment_intents WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM stock_movements WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM sale_items WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM sales WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM cashier_shifts WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM inventory_balances WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM customers WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM product_units WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM products WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM units_of_measure WHERE id = $1', [unitId]);
+    await pool.query('DELETE FROM tenant_users WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM branches WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM tenants WHERE id = $1', [tenantId]);
+    await pool.query('DELETE FROM users WHERE uid = $1', [ownerUid]);
+    await pool.end();
+  }
+  if (originalFetch) globalThis.fetch = originalFetch;
+});
+
+const authHeaders = {
+  authorization: 'Bearer pos-checkout-owner-token',
+  'content-type': 'application/json',
+  'x-tenant-id': tenantId,
+};
+
+async function checkout(payments: Array<{ method: string; amount: string; providerReference?: string }>, key: string, customer = false) {
+  return fetch(`${baseUrl}/sales`, {
+    method: 'POST',
+    headers: { ...authHeaders, 'idempotency-key': key },
+    body: JSON.stringify({
+      branchId,
+      customerId: customer ? customerId : undefined,
+      items: [{ productId, unitId, quantity: '1' }],
+      payments,
+    }),
+  });
+}
+
+test('split cash and card checkout creates one sale, reduces stock once and counts only cash in the drawer', async () => {
+  const response = await checkout([
+    { method: 'cash', amount: '40.00' },
+    { method: 'card', amount: '60.00' },
+  ], 'pos-checkout-split-001');
+  assert.equal(response.status, 201);
+  const body = await response.json() as { data: { id: string; grandTotal: string; paidTotal: string; balanceDue: string; payments: Array<{ method: string; amount: string }> } };
+  assert.equal(Number(body.data.grandTotal), 100);
+  assert.equal(Number(body.data.paidTotal), 100);
+  assert.equal(Number(body.data.balanceDue), 0);
+  assert.deepEqual(body.data.payments.map((p) => [p.method, Number(p.amount)]), [['cash', 40], ['card', 60]]);
+
+  const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  assert.equal(Number(stock.rows[0].quantity), 19);
+  const shift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  assert.equal(Number(shift.rows[0].cash_sales_total), 40);
+  assert.equal(Number(shift.rows[0].expected_cash), 90);
+});
+
+test('cash plus customer-credit checkout records the outstanding balance and counts only cash tender', async () => {
+  const response = await checkout([
+    { method: 'cash', amount: '20.00' },
+    { method: 'credit', amount: '80.00' },
+  ], 'pos-checkout-credit-001', true);
+  assert.equal(response.status, 201);
+  const body = await response.json() as { data: { id: string; paidTotal: string; balanceDue: string } };
+  assert.equal(Number(body.data.paidTotal), 20);
+  assert.equal(Number(body.data.balanceDue), 80);
+
+  const sale = await pool.query('SELECT customer_id, balance_due FROM sales WHERE id = $1', [body.data.id]);
+  assert.equal(sale.rows[0].customer_id, customerId);
+  assert.equal(Number(sale.rows[0].balance_due), 80);
+  const shift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  assert.equal(Number(shift.rows[0].cash_sales_total), 60);
+  assert.equal(Number(shift.rows[0].expected_cash), 110);
+});
+
+test('repeated checkout idempotency key returns the original sale without another stock deduction or cash posting', async () => {
+  const first = await checkout([{ method: 'cash', amount: '100.00' }], 'pos-checkout-idempotent-001');
+  assert.equal(first.status, 201);
+  const firstBody = await first.json() as { data: { id: string } };
+  const second = await checkout([{ method: 'cash', amount: '100.00' }], 'pos-checkout-idempotent-001');
+  assert.equal(second.status, 200);
+  const secondBody = await second.json() as { data: { id: string; deduplicated?: boolean } };
+  assert.equal(secondBody.data.id, firstBody.data.id);
+  assert.equal(secondBody.data.deduplicated, true);
+
+  const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  assert.equal(Number(stock.rows[0].quantity), 17);
+  const count = await pool.query("SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = 'pos-checkout-idempotent-001'", [tenantId]);
+  assert.equal(count.rows[0].count, 1);
+});
+
+test('M-Pesa callback is authenticated and persisted once; confirmed checkout finalizes once with split cash and M-Pesa', async () => {
+  const tokenHash = createHash('sha256').update(callbackToken).digest('hex');
+  const checkoutPayload = {
+    branchId,
+    items: [{ productId, unitId, quantity: '1' }],
+    payments: [{ method: 'cash', amount: '25.00' }, { method: 'mpesa', amount: '75.00' }],
+  };
+  await pool.query(
+    `INSERT INTO mpesa_payment_intents
+      (tenant_id, branch_id, created_by, phone_number, amount, account_reference, checkout_request_id,
+       checkout_payload, callback_token_hash, status)
+     VALUES ($1,$2,$3,'254712345678','75.00','HIMS-POS-TEST',$4,$5,$6,'pending')`,
+    [tenantId, branchId, ownerDbId, checkoutRequestId, JSON.stringify(checkoutPayload), tokenHash],
+  );
+  const callbackBody = {
+    Body: { stkCallback: {
+      MerchantRequestID: 'merchant-test-001',
+      CheckoutRequestID: checkoutRequestId,
+      ResultCode: 0,
+      ResultDesc: 'The service request is processed successfully.',
+      CallbackMetadata: { Item: [
+        { Name: 'Amount', Value: 75 },
+        { Name: 'MpesaReceiptNumber', Value: 'QAB123TEST' },
+        { Name: 'TransactionDate', Value: 20261214181000 },
+        { Name: 'PhoneNumber', Value: 254712345678 },
+      ] },
+    } },
+  };
+  const invalid = await fetch(`${baseUrl}/mpesa/callback?token=${'0'.repeat(64)}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(callbackBody),
+  });
+  assert.equal(invalid.status, 403);
+
+  const callback = await fetch(`${baseUrl}/mpesa/callback?token=${callbackToken}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(callbackBody),
+  });
+  assert.equal(callback.status, 200);
+  const duplicate = await fetch(`${baseUrl}/mpesa/callback?token=${callbackToken}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(callbackBody),
+  });
+  assert.equal(duplicate.status, 200);
+
+  const intent = await pool.query('SELECT status, callback_payload, mpesa_receipt_number FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutRequestId]);
+  assert.equal(intent.rows[0].status, 'callback_received');
+  assert.equal(intent.rows[0].mpesa_receipt_number, 'QAB123TEST');
+  assert.ok(intent.rows[0].callback_payload);
+
+  // STK Query is the separate trusted confirmation step. Set its persisted result
+  // in the isolated fixture to exercise the real guarded sale-finalization route.
+  await pool.query("UPDATE mpesa_payment_intents SET status = 'succeeded', result_code = 0 WHERE checkout_request_id = $1", [checkoutRequestId]);
+
+  const finalize = () => fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId }),
+  });
+  const first = await finalize();
+  assert.equal(first.status, 201);
+  const firstBody = await first.json() as { data: { id: string; payments: Array<{ method: string; amount: string; providerReference: string | null }> } };
+  assert.deepEqual(firstBody.data.payments.map((p) => [p.method, Number(p.amount), p.providerReference]), [
+    ['cash', 25, null],
+    ['mpesa', 75, 'QAB123TEST'],
+  ]);
+  const second = await finalize();
+  assert.equal(second.status, 200);
+  const secondBody = await second.json() as { data: { id: string }; alreadyCompleted: boolean };
+  assert.equal(secondBody.data.id, firstBody.data.id);
+  assert.equal(secondBody.alreadyCompleted, true);
+
+  const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  assert.equal(Number(stock.rows[0].quantity), 16);
+  const shift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  assert.equal(Number(shift.rows[0].cash_sales_total), 85);
+  assert.equal(Number(shift.rows[0].expected_cash), 135);
+  const mpesaPayments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QAB123TEST'", [tenantId]);
+  assert.equal(mpesaPayments.rows[0].count, 1);
+});
