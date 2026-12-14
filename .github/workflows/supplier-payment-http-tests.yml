@@ -1,0 +1,56 @@
+name: Supplier payment HTTP integration checks
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'src/server/routes/purchasingAndContacts.ts'
+      - 'src/server/middleware.ts'
+      - 'src/server/services/supplierPaymentRoute.test.ts'
+      - 'src/server/services/supplierPaymentIdempotency.test.ts'
+      - 'src/db/**'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/supplier-payment-http-tests.yml'
+  push:
+    branches:
+      - test/supplier-payment-http
+    paths:
+      - 'src/server/services/supplierPaymentRoute.test.ts'
+      - '.github/workflows/supplier-payment-http-tests.yml'
+
+jobs:
+  supplier-payment-http:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: inventory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d inventory_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://test:test@localhost:5432/inventory_test
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Run supplier payment and PostgreSQL tests
+        run: bun run test
+      - name: TypeScript check
+        run: bun run lint
+      - name: Build frontend
+        run: bun run build
