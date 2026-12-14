@@ -56,6 +56,7 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       .orderBy(desc(sales.createdAt));
 
     const filteredSales = allSales.filter((s) => {
+      if (s.status === 'voided') return false;
       if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
       const d = s.createdAt.toISOString().slice(0, 10);
       if (startDate && d < startDate) return false;
@@ -170,6 +171,13 @@ reportsAndAuditRouter.get('/reports/dashboard', requireAuth, requireTenantContex
       cur.unitsBase += toMilli(si.baseQuantity);
       prodAgg.set(si.productId, cur);
     }
+    // Rank products by net revenue after returns in the selected reporting period.
+    for (const ri of filteredReturnItems) {
+      const product = prodAgg.get(ri.productId);
+      if (!product) continue;
+      product.revenueCents -= toCents(ri.refundLineAmount);
+      product.unitsBase -= toMilli(ri.baseQuantity);
+    }
     const topProducts = Array.from(prodAgg.values())
       .sort((a, b) => b.revenueCents - a.revenueCents)
       .slice(0, 6)
@@ -260,6 +268,7 @@ reportsAndAuditRouter.get(
 
       const allSales = await db.select().from(sales).where(eq(sales.tenantId, tenantId));
       const filteredSales = allSales.filter((s) => {
+        if (s.status === 'voided') return false;
         if (branchId ? s.branchId !== branchId : !canAccessBranch(req, s.branchId)) return false;
         const d = s.createdAt.toISOString().slice(0, 10);
         if (startDate && d < startDate) return false;
