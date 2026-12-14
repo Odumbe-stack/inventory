@@ -1098,10 +1098,6 @@ export function SalesAndReturnsView({
       showToast(`Enter an amount above zero and not more than ${formatMoney(outstanding, currency)}.`, 'error');
       return;
     }
-    if (salePaymentMethod === 'mpesa' && !salePaymentReference.trim()) {
-      showToast('Enter the M-Pesa transaction code.', 'error');
-      return;
-    }
     setSubmittingSalePayment(true);
     try {
       await apiFetch(`/sales/${paymentTargetSale.id}/payments`, {
@@ -1344,8 +1340,7 @@ export function SalesAndReturnsView({
                     >
                       <option value="">All Methods</option>
                       <option value="cash">Cash</option>
-                      <option value="mpesa">M-Pesa</option>
-                      <option value="card">Card</option>
+                            <option value="card">Card</option>
                       <option value="bank_transfer">Bank Transfer</option>
                       <option value="credit">Credit</option>
                     </select>
@@ -2637,10 +2632,10 @@ export function SalesAndReturnsView({
                 <option value="bank_transfer">Bank Transfer</option>
               </select>
             </div>
-            {(salePaymentMethod === 'mpesa' || salePaymentMethod === 'bank_transfer') && (
+            {salePaymentMethod === 'bank_transfer' && (
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">{salePaymentMethod === 'mpesa' ? 'M-Pesa transaction code' : 'Bank reference'}{salePaymentMethod === 'mpesa' ? ' *' : ' (optional)'}</label>
-                <input type="text" required={salePaymentMethod === 'mpesa'} value={salePaymentReference} onChange={(e) => setSalePaymentReference(e.target.value)} placeholder={salePaymentMethod === 'mpesa' ? 'e.g. QAB12CD34E' : 'Enter bank reference'} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs uppercase" />
+                <label className="mb-1 block text-xs font-medium text-slate-700">Bank reference (optional)</label>
+                <input type="text" value={salePaymentReference} onChange={(e) => setSalePaymentReference(e.target.value)} placeholder="Enter bank reference" className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs uppercase" />
               </div>
             )}
             <div className="flex justify-end gap-2 pt-1">
