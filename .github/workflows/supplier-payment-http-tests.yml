@@ -38,6 +38,7 @@ on:
       - test/pos-branch-access-isolation
       - test/product-catalogue-integrity
     paths:
+      - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
       - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
       - 'src/server/services/inventoryAdjustmentRoute.test.ts'
