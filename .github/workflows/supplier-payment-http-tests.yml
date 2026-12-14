@@ -20,6 +20,7 @@ on:
       - 'src/server/services/quotationFinalizeRoute.test.ts'
       - 'src/server/services/expenseDrawerRoute.test.ts'
       - 'src/server/services/cashierShiftLifecycleRoute.test.ts'
+      - 'src/server/services/reportsInventoryProfitRoute.test.ts'
       - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
       - 'src/db/**'
       - 'package.json'
@@ -45,6 +46,7 @@ on:
       - test/quotation-finalization-transaction
       - test/expense-drawer-integrity
       - test/cashier-shift-lifecycle
+      - test/reports-inventory-profit-integrity
     paths:
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'
