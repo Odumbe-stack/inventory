@@ -2555,24 +2555,33 @@ catalogueAndInventoryRouter.post(
       }
 
       const created = await db.transaction(async (tx) => {
-        await tx
-          .insert(inventoryBalances)
-          .values({ tenantId, branchId: fromBranchId, productId, quantity: '0.00' })
-          .onConflictDoNothing({
-            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
-          });
+        // Create both balance rows in a stable order, then lock both in that
+        // same order. Opposite-direction transfers cannot acquire the same
+        // pair of branch rows in conflicting orders.
+        for (const branchId of [fromBranchId, toBranchId].sort()) {
+          await tx
+            .insert(inventoryBalances)
+            .values({ tenantId, branchId, productId, quantity: '0.00' })
+            .onConflictDoNothing({
+              target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
+            });
+        }
 
-        const [srcBal] = await tx
+        const lockedBalances = await tx
           .select()
           .from(inventoryBalances)
           .where(and(
             eq(inventoryBalances.tenantId, tenantId),
-            eq(inventoryBalances.branchId, fromBranchId),
+            inArray(inventoryBalances.branchId, [fromBranchId, toBranchId]),
             eq(inventoryBalances.productId, productId),
           ))
+          .orderBy(inventoryBalances.branchId)
           .for('update');
 
-        if (!srcBal) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+        const balanceByBranch = new Map(lockedBalances.map((balance) => [balance.branchId, balance]));
+        const srcBal = balanceByBranch.get(fromBranchId);
+        if (!srcBal || !balanceByBranch.has(toBranchId)) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
+
         const srcQtyMilli = toMilli(srcBal.quantity);
         if (!req.tenant!.allowNegativeStock && srcQtyMilli < qtyMilli) {
           throw new Error('INSUFFICIENT_STOCK');
@@ -2595,14 +2604,7 @@ catalogueAndInventoryRouter.post(
         if (!updatedSrc) throw new Error('INSUFFICIENT_STOCK');
         const newSrcMilli = toMilli(updatedSrc.quantity);
 
-        // Mark in-transit quantity on destination branch using an atomic increment.
-        await tx
-          .insert(inventoryBalances)
-          .values({ tenantId, branchId: toBranchId, productId, quantity: '0.00' })
-          .onConflictDoNothing({
-            target: [inventoryBalances.tenantId, inventoryBalances.branchId, inventoryBalances.productId],
-          });
-
+        // The destination row is already locked in the same deterministic order.
         const [updatedDst] = await tx
           .update(inventoryBalances)
           .set({
@@ -2617,7 +2619,6 @@ catalogueAndInventoryRouter.post(
           .returning({ inTransitQuantity: inventoryBalances.inTransitQuantity });
 
         if (!updatedDst) throw new Error('INVENTORY_BALANCE_NOT_FOUND');
-
         const transferNo = `TRF-${Date.now().toString().slice(-6)}`;
         const [transfer] = await tx
           .insert(stockTransfers)
