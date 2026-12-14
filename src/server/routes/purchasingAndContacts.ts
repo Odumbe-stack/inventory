@@ -1047,6 +1047,13 @@ purchasingAndContactsRouter.post(
       if (message === 'BRANCH_ACCESS_DENIED') return res.status(403).json({ error: 'You are not assigned to this branch.' });
       if (message === 'PO_SUPPLIER_MISMATCH') return res.status(422).json({ error: 'The selected purchase order belongs to a different supplier.' });
       if (message === 'PAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Payment exceeds the remaining received value on this purchase order.' });
+      const pgError = err as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+      if (
+        (pgError.code === '23505' && pgError.constraint === 'supplier_payments_mpesa_reference_unique_idx') ||
+        (pgError.cause?.code === '23505' && pgError.cause?.constraint === 'supplier_payments_mpesa_reference_unique_idx')
+      ) {
+        return res.status(409).json({ error: 'This M-Pesa reference has already been recorded for a supplier payment.' });
+      }
       console.error('Error recording supplier payment:', err);
       res.status(500).json({ error: 'Failed to record supplier payment.' });
     }
