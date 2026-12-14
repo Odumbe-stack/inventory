@@ -1045,7 +1045,7 @@ posAndSalesRouter.post(
       const result = await db.transaction(async (tx) => {
         const [sale] = await tx.select().from(sales).where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId))).for('update');
         if (!sale || !canAccessBranch(req, sale.branchId)) throw new Error('SALE_NOT_FOUND');
-        if (sale.status !== 'completed') throw new Error('SALE_NOT_PAYABLE');
+        if (!['completed', 'partially_returned'].includes(sale.status)) throw new Error('SALE_NOT_PAYABLE');
         const outstandingCents = Math.max(0, toCents(sale.balanceDue));
         if (outstandingCents <= 0) throw new Error('SALE_ALREADY_PAID');
         if (amountCents > outstandingCents) throw new Error('PAYMENT_EXCEEDS_BALANCE');
