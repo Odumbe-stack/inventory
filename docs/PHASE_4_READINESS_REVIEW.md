@@ -8,7 +8,7 @@
 
 The Phase 4 GitHub Actions workflow runs against an isolated PostgreSQL 16 database. The suite uses synthetic business records and mocked Supabase identity responses. It does not use production customer, inventory, financial, Safaricom or bank records.
 
-The latest cumulative run on PR #41 completed successfully:
+The consolidated security release candidate in PR #42 completed successfully in GitHub Actions (the final commit after validation changed only workflow path filters):
 
 - **86 tests passed**
 - **0 failed, cancelled or skipped**
@@ -32,16 +32,18 @@ Latest cumulative test counts by PR:
 | #37 | Cash/non-cash expenses, paid-outs, expected cash, variance, insufficient drawer and audit rollback | 75 |
 | #38 | Shift opening, paid-outs, closing, variance, cash carry-over and concurrent drawer operations | 78 |
 | #39 | Inventory valuation, stock status, archived-product filtering, gross profit, sale-time cost, returns and branch-scoped expenses | 81 |
-| #40 | Raw SQL console disabled in production, feature-flag requirement and owner-only restriction | 84 |
-| #41 | Shared response security headers and production-only HSTS | 86 |
+| #42 | Raw SQL console production guard, owner-only restriction, shared response security headers and production-only HSTS | 86 |
 
 Earlier PRs #19–#25 add supplier payment authentication/authorization/idempotency, inventory adjustments, branch transfers, sales returns, concurrent returns, cash drawer reconciliation, POS split payments, M-Pesa finalization, checkout idempotency and checkout failure atomicity.
 
-## 2. Pull request state
+## 2. Pull request and repository state
 
-PRs #19–#41 are open and unmerged. PR #32 contains this readiness review. PRs #33–#41 add further coverage and hardening after the original PR #31 review. These changes form a stacked sequence of dependent branches; merge order and base-branch updates must be handled deliberately.
+- PRs #19–#39 have been merged into `main` in dependency order.
+- PR #42 has been merged and consolidates the final security changes originally proposed in PRs #40 and #41. Those two superseded PRs were closed without merging.
+- The merged `main` commit is `c38b87734ae16361cc67e1dde6bb95e6d7881dc8`.
+- The Phase 4 integration suite passed 86/86 tests, with TypeScript and Vite production build checks passing. The Phase 3 workflow also passed after adding isolated PostgreSQL schema provisioning.
 
-No PR was merged, no production deployment was performed, and no production financial or inventory data was changed during this verification pass.
+No production database, inventory, financial records or external payment transactions were changed during the merge and validation process.
 
 ## 3. Important findings and remaining risks
 
@@ -88,13 +90,13 @@ The latest build succeeds, but Vite reports:
 - `vite.config.ts` uses `__dirname`, which is incompatible with Vite's planned native config loader default; replace it with `import.meta.dirname` or a portable URL-based path.
 - The main minified JavaScript bundle is approximately 1.7 MB, above Vite's 500 kB warning threshold. Review route-level lazy loading and code splitting.
 
-Recent Vercel preview attempts encountered the account's daily free-tier deployment limit. CI success is independent of preview deployment success. A deployment and production smoke test remain outstanding.
+The production deployment attempt for merged commit `c38b87734ae16361cc67e1dde6bb95e6d7881dc8` was rejected by Vercel with HTTP 402: `api-deployments-free-per-day` (retry after 24 hours). The latest Vercel production deployment still points to commit `8bff2fb5e47ead9c3ac4bcebd9026c30450f8179`; the merged release has not gone live. A one-time retry is scheduled for 15 December 2026 at approximately 21:12 Africa/Nairobi. The deployment will be attempted only if the latest main checks remain green and Vercel's limit has reset. No billing or plan changes were made.
 
 ## 4. Release decision
 
 **Do not label this system production-ready yet.**
 
-The transactional integration coverage is now substantially stronger: 86 tests, TypeScript validation and the frontend production build all pass in CI. However, the provider sandbox round trip, production configuration, rate limiting/CSP, backup restore, monitoring, load testing and end-to-end operational acceptance remain open release gates.
+The transactional integration coverage is substantially stronger: 86 tests, TypeScript validation and the frontend production build pass in CI. However, production deployment is currently blocked by Vercel's daily deployment cap. Separately, the provider sandbox round trip, rate limiting/CSP, backup restore, monitoring, load testing and end-to-end operational acceptance remain open release gates. Do not describe the system as fully production-ready until those checks are completed.
 
 Recommended release sequence:
 
@@ -102,8 +104,8 @@ Recommended release sequence:
 2. Complete Safaricom sandbox/UAT and payment/refund reconciliation.
 3. Complete backup/restore and operational monitoring checks.
 4. Run browser-based role workflows and load tests in staging.
-5. Review and merge the stacked PRs in dependency order.
-6. Deploy to staging, run smoke tests, then schedule a controlled production release with rollback readiness.
+5. Complete a staging deployment and browser-based smoke tests once Vercel deployment capacity is available.
+6. Schedule a controlled production release with rollback readiness after all release gates pass.
 
 ## 5. Safety boundary observed
 
