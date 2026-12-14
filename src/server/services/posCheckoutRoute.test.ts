@@ -82,7 +82,7 @@ before(async () => {
     [noPosUid],
   );
   await pool.query(
-    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission', 'cashier', '[\\"sales:view\\"]'::jsonb, true, true, 'active') RETURNING id",
+    `INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-no-pos@pos-checkout.test', 'Staff Without POS Permission', 'cashier', '[\"sales:view\"]'::jsonb, true, true, 'active') RETURNING id`,
     [tenantId, noPosUser.rows[0].id],
   );
   const branchUser = await pool.query(
@@ -90,7 +90,7 @@ before(async () => {
     [branchStaffUid],
   );
   const branchMembership = await pool.query(
-    "INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff', 'cashier', '[\\"pos:sell\\",\\"sales:view\\"]'::jsonb, true, true, 'active') RETURNING id",
+    `INSERT INTO tenant_users (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status) VALUES ($1, $2, 'staff-branch@pos-checkout.test', 'Branch-Limited Staff', 'cashier', '[\"pos:sell\",\"sales:view\"]'::jsonb, true, true, 'active') RETURNING id`,
     [tenantId, branchUser.rows[0].id],
   );
   await pool.query(
