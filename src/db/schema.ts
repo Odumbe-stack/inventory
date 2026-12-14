@@ -474,6 +474,9 @@ export const supplierPayments = pgTable(
   },
   (table) => [
     index('supplier_payments_tenant_idx').on(table.tenantId, table.supplierId),
+    uniqueIndex('supplier_payments_mpesa_reference_unique_idx')
+      .on(table.tenantId, sql`lower(btrim(${table.reference}))`)
+      .where(sql`${table.method} = 'mpesa' AND ${table.reference} IS NOT NULL AND btrim(${table.reference}) <> ''`),
   ]
 );
 
