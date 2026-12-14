@@ -289,8 +289,6 @@ export function CustomersView() {
               )}
             </div>
           )}
-            </>
-          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
@@ -301,8 +299,7 @@ export function CustomersView() {
             </button>
             <button
               type="submit"
-              disabled={loadingRepayInvoices || !repayInvoiceId || repayInvoices.length === 0}
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
             >
               Save Customer
             </button>
@@ -386,6 +383,8 @@ export function CustomersView() {
               />
             </div>
           </div>
+            </>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
@@ -396,7 +395,8 @@ export function CustomersView() {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+              disabled={loadingRepayInvoices || !repayInvoiceId || repayInvoices.length === 0}
+              className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
             >
               Post Repayment
             </button>
