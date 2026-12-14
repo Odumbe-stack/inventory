@@ -1128,7 +1128,7 @@ export function SalesAndReturnsView({
     }
     const rect = e.currentTarget.getBoundingClientRect();
     const spaceBelow = window.innerHeight - rect.bottom;
-    const openUpward = spaceBelow < 340 && rect.top > 340;
+    const openUpward = spaceBelow < 430 && rect.top > 430;
     setOpenActionMenu({
       sale,
       top: openUpward ? rect.top - 4 : rect.bottom + 4,
@@ -2169,7 +2169,7 @@ export function SalesAndReturnsView({
             <span>Delivery Note</span>
           </button>
 
-          {canSell && openActionMenu.sale.status === 'completed' && Number(openActionMenu.sale.balanceDue || 0) > 0.005 && (
+          {canSell && ['completed', 'partially_returned'].includes(openActionMenu.sale.status) && Number(openActionMenu.sale.balanceDue || 0) > 0.005 && (
             <button
               type="button"
               onClick={() => {
