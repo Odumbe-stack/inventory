@@ -4,6 +4,7 @@ import { db } from '../../db/index.ts';
 import {
   auditLogs,
   branches,
+  cashierShifts,
   customers,
   expenses,
   goodsReceiptItems,
@@ -1230,6 +1231,47 @@ purchasingAndContactsRouter.post(
         ]);
         const outstandingCents = calculateOutstandingCreditCents(customerSales.map((row) => row.balanceDue), unallocatedRepayments.map((row) => row.amount));
         if (amtCents > outstandingCents) throw new Error('REPAYMENT_EXCEEDS_OUTSTANDING');
+
+        // Cash repayments are cash received at the counter, so post them to
+        // the active cashier's drawer in the same transaction as the payment.
+        if (method === 'cash') {
+          const [shift] = await tx
+            .select()
+            .from(cashierShifts)
+            .where(and(
+              eq(cashierShifts.tenantId, tenantId),
+              eq(cashierShifts.branchId, invoice.branchId),
+              eq(cashierShifts.cashierUserId, req.dbUser!.id),
+              eq(cashierShifts.status, 'open'),
+            ))
+            .orderBy(desc(cashierShifts.openedAt))
+            .limit(1)
+            .for('update');
+          if (!shift) throw new Error('NO_OPEN_SHIFT');
+
+          const nextCashSalesCents = toCents(shift.cashSalesTotal) + amtCents;
+          const nextExpectedCents =
+            toCents(shift.openingFloat) +
+            nextCashSalesCents -
+            toCents(shift.cashRefundsTotal) -
+            toCents(shift.paidOutsTotal);
+          if (!Number.isSafeInteger(nextExpectedCents) || nextExpectedCents < 0) {
+            throw new Error('SHIFT_DRAWER_TOTALS_INVALID');
+          }
+          const nextVariance =
+            shift.countedCash !== null
+              ? fromCents(toCents(shift.countedCash) - nextExpectedCents)
+              : shift.variance;
+          await tx
+            .update(cashierShifts)
+            .set({
+              cashSalesTotal: fromCents(nextCashSalesCents),
+              expectedCash: fromCents(nextExpectedCents),
+              variance: nextVariance,
+            })
+            .where(eq(cashierShifts.id, shift.id));
+        }
+
         const [pay] = await tx.insert(payments).values({ tenantId, customerId: cust.id, saleId: invoice.id, method, amount: fromCents(amtCents), status: 'settled', paymentType: 'credit_repayment', providerReference: cleanReference, createdBy: req.dbUser!.id }).returning();
         const [updatedInvoice] = await tx.update(sales).set({ paidTotal: fromCents(toCents(invoice.paidTotal) + amtCents), balanceDue: fromCents(invoiceDueCents - amtCents) }).where(and(eq(sales.id, invoice.id), eq(sales.tenantId, tenantId))).returning({ paidTotal: sales.paidTotal, balanceDue: sales.balanceDue });
         await tx.insert(auditLogs).values({ tenantId, actorUserId: req.dbUser!.id, actorEmail: req.dbUser!.email, action: 'CUSTOMER_CREDIT_REPAYMENT', entityType: 'sale', entityId: invoice.id, summary: { customer: cust.name, receiptNumber: invoice.receiptNumber, amount: pay.amount, method, providerReference: cleanReference, paidTotalAfter: updatedInvoice?.paidTotal, balanceDueAfter: updatedInvoice?.balanceDue } });
@@ -1242,6 +1284,8 @@ purchasingAndContactsRouter.post(
       if (message === 'CREDIT_INVOICE_NOT_FOUND') return res.status(404).json({ error: 'Credit invoice not found.' });
       if (message === 'REPAYMENT_EXCEEDS_INVOICE_BALANCE') return res.status(422).json({ error: 'Repayment exceeds this invoice’s outstanding balance.' });
       if (message === 'REPAYMENT_EXCEEDS_OUTSTANDING') return res.status(422).json({ error: 'Repayment exceeds the customer’s outstanding credit balance.' });
+      if (message === 'NO_OPEN_SHIFT') return res.status(409).json({ error: 'Open your cash register for this branch before recording a cash repayment.' });
+      if (message === 'SHIFT_DRAWER_TOTALS_INVALID') return res.status(409).json({ error: 'The active cash drawer totals are invalid. Contact your supervisor.' });
       if (message === 'IDEMPOTENCY_REFERENCE_REUSED') return res.status(409).json({ error: 'This payment reference was already used with a different invoice, amount or payment method.' });
       console.error('Error recording customer payment:', err);
       res.status(500).json({ error: 'Failed to record payment against invoice.' });
