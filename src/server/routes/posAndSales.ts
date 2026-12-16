@@ -1849,7 +1849,9 @@ posAndSalesRouter.post(
           .from(sales)
           .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
           .for('update');
-        if (!sale) throw new Error('SALE_NOT_FOUND');
+        if (!sale || !canAccessBranch(req, sale.branchId)) {
+          throw new Error('SALE_NOT_FOUND');
+        }
 
         const sItems = await tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id));
         const sItemMap = new Map(sItems.map((si) => [si.id, si]));

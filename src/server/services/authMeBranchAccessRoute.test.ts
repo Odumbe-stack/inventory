@@ -17,6 +17,7 @@ process.env.SUPABASE_ANON_KEY = 'auth-me-branch-test-anon-key';
 const tenantId = 'a3111111-2111-4111-8111-111111111111';
 const assignedBranchId = 'b3111111-2111-4111-8111-111111111111';
 const unassignedBranchId = 'b3111111-2111-4111-8111-111111111112';
+const unassignedSaleId = 'd3111111-2111-4111-8111-111111111111';
 const userUid = 'c3111111-2111-4111-8111-111111111111';
 const accessToken = 'auth-me-branch-test-token';
 
@@ -59,7 +60,7 @@ before(async () => {
   const membership = await pool.query(
     `INSERT INTO tenant_users
       (tenant_id, user_id, email, display_name, role, permissions, permissions_initialized, branch_assignments_initialized, status)
-     VALUES ($1, $2, 'cashier@auth-me-branch.test', 'Branch Visibility Cashier', 'cashier', '[]'::jsonb, true, true, 'active')
+     VALUES ($1, $2, 'cashier@auth-me-branch.test', 'Branch Visibility Cashier', 'cashier', '["returns:process"]'::jsonb, true, true, 'active')
      RETURNING id`,
     [tenantId, user.rows[0].id],
   );
@@ -75,11 +76,19 @@ before(async () => {
       ($1, $3, $4, 'open', '0.00', '900.00', '0.00')`,
     [tenantId, assignedBranchId, unassignedBranchId, user.rows[0].id],
   );
+  await pool.query(
+    `INSERT INTO sales
+      (id, tenant_id, branch_id, cashier_user_id, receipt_number, subtotal, grand_total, paid_total, balance_due)
+     VALUES ($1, $2, $3, $4, 'AMB-UNASSIGNED-001', '100.00', '100.00', '100.00', '0.00')`,
+    [unassignedSaleId, tenantId, unassignedBranchId, user.rows[0].id],
+  );
 
   const { authAndTenantsRouter } = await import('../routes/authAndTenants.ts');
+  const { posAndSalesRouter } = await import('../routes/posAndSales.ts');
   const app = express();
   app.use(express.json());
   app.use(authAndTenantsRouter);
+  app.use(posAndSalesRouter);
   server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -94,6 +103,8 @@ after(async () => {
     );
   }
   if (pool) {
+    await pool.query('DELETE FROM returns WHERE tenant_id = $1', [tenantId]);
+    await pool.query('DELETE FROM sales WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM cashier_shifts WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM audit_logs WHERE tenant_id = $1', [tenantId]);
     await pool.query('DELETE FROM tenant_user_branches WHERE tenant_id = $1', [tenantId]);
@@ -132,4 +143,23 @@ test('cashier /me response includes only assigned branches and their register da
     [tenantId, unassignedBranchId],
   );
   assert.equal(unassignedShift.rows[0].paid_outs_total, '900.00');
+});
+
+
+test('cashier cannot process a return for a sale in an unassigned branch', async () => {
+  const response = await fetch(`${baseUrl}/sales/${unassignedSaleId}/returns`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + accessToken,
+      'x-tenant-id': tenantId,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      reason: 'Branch access isolation test',
+      items: [{ saleItemId: 'd4111111-4111-4111-8111-111111111111', quantity: '1' }],
+    }),
+  });
+  assert.equal(response.status, 404);
+  const body = await response.json() as { error: string };
+  assert.equal(body.error, 'Original sale or line item not found.');
 });
