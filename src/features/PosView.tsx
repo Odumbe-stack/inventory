@@ -83,7 +83,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const hasActivePanel = Boolean(workspacePanel?.hasActivePanel);
   const setHostEl = workspacePanel?.setHostEl;
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);\n  const restoredPosDraftKey = useRef<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -108,7 +108,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
     { id: crypto.randomUUID(), method: 'cash', amount: '', providerReference: '' },
   ]);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);\n  const activePosDraftKey = dbUser?.id && activeTenant?.id
+    ? `hims:pos-active-cart:${dbUser.id}:${activeTenant.id}:${activeBranchId || 'default'}`
+    : null;
+
 
   // Saved Drafts & Suspended Carts
   const storageKey = `hims_pos_saved_${activeTenant?.id || 'default'}`;
