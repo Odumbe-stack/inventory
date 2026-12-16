@@ -618,6 +618,37 @@ test('M-Pesa finalization revalidates callback metadata from the locked payment 
   assert.equal(sales.rows[0].count, 0);
 });
 
+test('M-Pesa finalization rejects a saved checkout that no longer matches the locked payment branch', async () => {
+  const checkoutId = 'ws_CO_POS_LOCKED_CHECKOUT_RECHECK_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+
+  const callback = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 0, 75, 254712345678, 'QABRANCHLOCK01'));
+  assert.equal(callback.status, 200);
+  const query = await queryMpesaIntent(checkoutId, 0, 'The service request is processed successfully.');
+  assert.equal(query.status, 200);
+
+  // The payment intent's branch remains unchanged, but its saved checkout
+  // snapshot is deliberately altered after STK confirmation.
+  await pool.query(
+    "UPDATE mpesa_payment_intents SET checkout_payload = jsonb_set(checkout_payload, '{branchId}', to_jsonb($2::text)) WHERE checkout_request_id = $1",
+    [checkoutId, '00000000-0000-4000-8000-000000000001'],
+  );
+
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  assert.equal(complete.status, 409);
+
+  const intent = await pool.query('SELECT sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].sale_id, null);
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const sales = await pool.query("SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2", [tenantId, 'mpesa:' + checkoutId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.equal(sales.rows[0].count, 0);
+});
+
 test('M-Pesa callback rejects malformed token and checkout request identifier', async () => {
   const malformed = await fetch(`${baseUrl}/mpesa/callback?token=${'a'.repeat(64)}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
