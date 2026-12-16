@@ -376,6 +376,12 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
       errorMessage?: string;
     }>(response, 'STK Query');
 
+    // A query response must refer to the checkout requested by this authenticated
+    // tenant. Never reconcile an intent using a response for another checkout.
+    if (query.CheckoutRequestID && query.CheckoutRequestID !== checkoutRequestId) {
+      return res.status(502).json({ error: 'Daraja STK Query response did not match the requested payment.' });
+    }
+
     // Daraja can return 4999 (or 500.001.1001) while the customer/payment
     // is still processing. These are non-terminal states: never persist them
     // as failed, and never let them authorize sale completion.
