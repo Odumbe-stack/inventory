@@ -127,6 +127,27 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .from(branches)
       .where(eq(branches.tenantId, activeTenant.id));
 
+    // /me is also used to bootstrap the client UI, so it must apply the same
+    // branch visibility rules as the tenant-scoped API routes. Owners and
+    // managers can see every branch; other staff see only assigned branches.
+    const branchAccessAll =
+      activeMembership.role === 'owner' || activeMembership.role === 'manager';
+    let allowedBranchIds = tenantBranches.map((branch) => branch.id);
+    if (!branchAccessAll) {
+      const assignments = await db
+        .select({ branchId: tenantUserBranches.branchId })
+        .from(tenantUserBranches)
+        .where(
+          and(
+            eq(tenantUserBranches.tenantId, activeTenant.id),
+            eq(tenantUserBranches.tenantUserId, activeMembership.id)
+          )
+        );
+      allowedBranchIds = assignments.map((assignment) => assignment.branchId);
+    }
+    const allowedBranchSet = new Set(allowedBranchIds);
+    const visibleBranches = tenantBranches.filter((branch) => allowedBranchSet.has(branch.id));
+
     await reconcileNegativeShiftBalances(activeTenant.id);
 
     const openShiftRows = await db
@@ -151,11 +172,12 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       cashierName: r.cashierName,
     }));
     const enrichedOpenRows = await enrichShiftsWithCarryover(activeTenant.id, flatOpenRows);
+    const visibleOpenRows = enrichedOpenRows.filter((row) => allowedBranchSet.has(row.branchId));
 
-    const openShifts = enrichedOpenRows.filter((r) => r.cashierUserId === dbUser.id);
+    const openShifts = visibleOpenRows.filter((r) => r.cashierUserId === dbUser.id);
 
     const openBranchRegisters: Record<string, typeof openShifts[number]> = {};
-    for (const r of enrichedOpenRows) {
+    for (const r of visibleOpenRows) {
       if (!openBranchRegisters[r.branchId]) {
         openBranchRegisters[r.branchId] = r;
       }
@@ -163,7 +185,7 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
 
     const nextShiftFloats = await getNextShiftFloatsByBranch(
       activeTenant.id,
-      tenantBranches.map((b) => b.id)
+      visibleBranches.map((b) => b.id)
     );
 
     const previewRole = req.headers['x-role-preview'] as string | undefined;
@@ -188,7 +210,7 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
           effectiveRole,
           effectivePermissions: permissions,
         },
-        branches: tenantBranches,
+        branches: visibleBranches,
         openShifts,
         openBranchRegisters,
         nextShiftFloats,
