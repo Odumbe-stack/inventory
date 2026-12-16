@@ -11,5 +11,6 @@ export function isDarajaPendingResult(
   return numericResultCode === 4999 ||
     errorCode === '500.001.1001' ||
     description.includes('still under processing') ||
+    description.includes('still processing') ||
     description.includes('being processed');
 }
