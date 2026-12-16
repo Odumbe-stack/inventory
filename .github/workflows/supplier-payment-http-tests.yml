@@ -1,6 +1,57 @@
 name: Phase 4 inventory and supplier integration checks
 
 on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - test/supplier-payment-authenticated
+      - test/inventory-adjustment-route
+      - test/sales-return-route
+      - test/sales-return-concurrency-drawer
+      - test/pos-checkout-mpesa-credit
+      - test/pos-checkout-failure-atomicity
+      - test/mpesa-failure-callback-security
+      - test/pos-concurrent-checkout-stock
+      - test/noncash-refund-reconciliation
+      - test/pos-api-security-authorization
+      - test/purchase-order-goods-receipt
+      - test/direct-purchase-transaction
+      - test/pos-branch-access-isolation
+      - test/product-catalogue-integrity
+      - test/customer-credit-repayment-route
+      - test/quotation-finalization-transaction
+      - test/expense-drawer-integrity
+      - test/cashier-shift-lifecycle
+      - test/reports-inventory-profit-integrity
+      - release/phase4-security-hardening
+    paths:
+      - 'src/server/routes/purchasingAndContacts.ts'
+      - 'src/server/routes/catalogueAndInventory.ts'
+      - 'src/server/middleware.ts'
+      - 'src/server/services/supplierPaymentRoute.test.ts'
+      - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
+      - 'src/server/services/supplierPaymentIdempotency.test.ts'
+      - 'src/server/services/inventoryAdjustmentRoute.test.ts'
+      - 'src/server/services/salesReturnRoute.test.ts'
+      - 'src/server/services/posCheckoutRoute.test.ts'
+      - 'src/server/services/posBranchAccessRoute.test.ts'
+      - 'src/server/services/productCatalogueRoute.test.ts'
+      - 'src/server/services/customerCreditRepaymentRoute.test.ts'
+      - 'src/server/services/quotationFinalizeRoute.test.ts'
+      - 'src/server/services/expenseDrawerRoute.test.ts'
+      - 'src/server/services/cashierShiftLifecycleRoute.test.ts'
+      - 'src/server/services/reportsInventoryProfitRoute.test.ts'
+      - 'src/server/services/adminSqlConsoleGuardRoute.test.ts'
+      - 'src/server/services/productionSecurityHeaders.test.ts'
+      - 'src/server/securityHeaders.ts'
+      - 'server.ts'
+      - 'api/index.ts'
+      - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
+      - 'src/db/**'
+      - 'package.json'
+      - 'bun.lock'
+      - '.github/workflows/supplier-payment-http-tests.yml'
   pull_request:
     branches:
       - main
@@ -31,46 +82,6 @@ on:
       - 'package.json'
       - 'bun.lock'
       - '.github/workflows/supplier-payment-http-tests.yml'
-  push:
-    branches:
-      - test/supplier-payment-authenticated
-      - test/inventory-adjustment-route
-      - test/sales-return-route
-      - test/sales-return-concurrency-drawer
-      - test/pos-checkout-mpesa-credit
-      - test/pos-checkout-failure-atomicity
-      - test/mpesa-failure-callback-security
-      - test/pos-concurrent-checkout-stock
-      - test/noncash-refund-reconciliation
-      - test/pos-api-security-authorization
-      - test/purchase-order-goods-receipt
-      - test/direct-purchase-transaction
-      - test/pos-branch-access-isolation
-      - test/product-catalogue-integrity
-      - test/customer-credit-repayment-route
-      - test/quotation-finalization-transaction
-      - test/expense-drawer-integrity
-      - test/cashier-shift-lifecycle
-      - test/reports-inventory-profit-integrity
-      - release/phase4-security-hardening
-    paths:
-      - 'src/server/routes/catalogueAndInventory.ts'
-      - 'src/server/services/supplierPaymentRoute.test.ts'
-      - 'src/server/services/supplierPaymentAuthenticatedRoute.test.ts'
-      - 'src/server/services/inventoryAdjustmentRoute.test.ts'
-      - 'src/server/services/salesReturnRoute.test.ts'
-      - 'src/server/services/posCheckoutRoute.test.ts'
-      - 'src/server/services/posBranchAccessRoute.test.ts'
-      - 'src/server/services/purchaseOrderReceiptRoute.test.ts'
-      - 'src/server/services/reportsInventoryProfitRoute.test.ts'
-      - 'src/db/**'
-      - '.github/workflows/supplier-payment-http-tests.yml'
-      - 'src/server/services/adminSqlConsoleGuardRoute.test.ts'
-      - 'src/server/services/productionSecurityHeaders.test.ts'
-      - 'src/server/securityHeaders.ts'
-      - 'server.ts'
-      - 'api/index.ts'
-      - '.github/workflows/mpesa-allocation-tests.yml'
 
 jobs:
   phase-4-integration:
