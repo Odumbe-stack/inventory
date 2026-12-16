@@ -484,6 +484,12 @@ catalogueAndInventoryRouter.get('/products', requireAuth, requireTenantContext, 
       );
     }
 
+    const prodRows = await db
+      .select()
+      .from(products)
+      .where(and(...whereConditions))
+      .orderBy(products.name);
+
     const productIds = prodRows.map((product) => product.id);
     const [catRows, uomRows, puRows, balRows] = await Promise.all([
       db.select().from(categories).where(eq(categories.tenantId, tenantId)),
