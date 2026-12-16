@@ -74,7 +74,8 @@ export function QuotationsView() {
   const [invoiceDiscount, setInvoiceDiscount] = useState('0.00');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
-  const quotationDraftRestored = useRef(false);
+  const quotationDraftRestored = useRef<string | null>(null);
+  const [quotationDraftReadyKey, setQuotationDraftReadyKey] = useState<string | null>(null);
   const quotationDraftKey = dbUser?.id && activeTenant?.id
     ? `hims:quotation-editor:${dbUser.id}:${activeTenant.id}:${activeBranchId || 'default'}`
     : null;
@@ -132,11 +133,11 @@ export function QuotationsView() {
   // Recover an unfinished quotation editor after refresh or navigation away.
   // Persist only editable quote fields and product IDs; never persist finalize/payment state.
   useEffect(() => {
-    if (!quotationDraftKey || loading || products.length === 0 || quotationDraftRestored.current) return;
-    quotationDraftRestored.current = true;
+    if (!quotationDraftKey || loading || products.length === 0 || quotationDraftRestored.current === quotationDraftKey) return;
+    quotationDraftRestored.current = quotationDraftKey;
     try {
       const raw = window.sessionStorage.getItem(quotationDraftKey);
-      if (!raw) return;
+      if (!raw) { setQuotationDraftReadyKey(quotationDraftKey); return; }
       const saved = JSON.parse(raw) as {
         customerId?: string; validUntil?: string; invoiceDiscount?: string; notes?: string;
         lines?: Array<{ lineId?: string; productId: string; unitId: string; quantity: string; unitPrice: string; discount: string }>;
@@ -159,13 +160,15 @@ export function QuotationsView() {
         setEditorOpen(true);
         showToast('Your unfinished quotation has been restored.');
       }
+      setQuotationDraftReadyKey(quotationDraftKey);
     } catch {
       window.sessionStorage.removeItem(quotationDraftKey);
+      setQuotationDraftReadyKey(quotationDraftKey);
     }
   }, [quotationDraftKey, loading, products, showToast]);
 
   useEffect(() => {
-    if (!quotationDraftKey || !editorOpen) return;
+    if (!quotationDraftKey || quotationDraftReadyKey !== quotationDraftKey || !editorOpen) return;
     try {
       window.sessionStorage.setItem(quotationDraftKey, JSON.stringify({
         customerId, validUntil, invoiceDiscount, notes,
@@ -178,7 +181,7 @@ export function QuotationsView() {
     } catch {
       // Keep the editor usable if browser storage is unavailable or full.
     }
-  }, [quotationDraftKey, editorOpen, customerId, validUntil, invoiceDiscount, notes, lines, editingQuote]);
+  }, [quotationDraftKey, quotationDraftReadyKey, editorOpen, customerId, validUntil, invoiceDiscount, notes, lines, editingQuote]);
 
   const getBranchStock = useCallback(
     (product: Product, branchIdOverride?: string) => {
