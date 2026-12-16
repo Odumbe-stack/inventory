@@ -484,36 +484,47 @@ catalogueAndInventoryRouter.get('/products', requireAuth, requireTenantContext, 
       );
     }
 
-    const prodRows = await db
-      .select()
-      .from(products)
-      .where(and(...whereConditions))
-      .orderBy(products.name);
-
-    const catRows = await db.select().from(categories).where(eq(categories.tenantId, tenantId));
-    const uomRows = await db.select().from(unitsOfMeasure).where(eq(unitsOfMeasure.tenantId, tenantId));
-    const puRows = await db.select().from(productUnits).where(eq(productUnits.tenantId, tenantId));
-    const balRows = await db.select().from(inventoryBalances).where(eq(inventoryBalances.tenantId, tenantId));
+    const productIds = prodRows.map((product) => product.id);
+    const [catRows, uomRows, puRows, balRows] = await Promise.all([
+      db.select().from(categories).where(eq(categories.tenantId, tenantId)),
+      db.select().from(unitsOfMeasure).where(eq(unitsOfMeasure.tenantId, tenantId)),
+      productIds.length
+        ? db.select().from(productUnits).where(
+            and(eq(productUnits.tenantId, tenantId), inArray(productUnits.productId, productIds))
+          )
+        : Promise.resolve([]),
+      productIds.length
+        ? db.select().from(inventoryBalances).where(
+            and(eq(inventoryBalances.tenantId, tenantId), inArray(inventoryBalances.productId, productIds))
+          )
+        : Promise.resolve([]),
+    ]);
 
     const catMap = new Map(catRows.map((c) => [c.id, c]));
     const uomMap = new Map(uomRows.map((u) => [u.id, u]));
+    const unitsByProduct = new Map<string, Array<(typeof puRows)[number] & { unit: (typeof uomRows)[number] | null }>>();
+    const balancesByProduct = new Map<string, typeof balRows>();
 
-    const enriched = prodRows.map((p) => {
-      const units = puRows
-        .filter((pu) => pu.productId === p.id)
-        .map((pu) => ({
-          ...pu,
-          unit: uomMap.get(pu.unitId) || null,
-        }));
-      const balances = balRows.filter((b) => b.productId === p.id);
-      return {
-        ...p,
-        category: p.categoryId ? catMap.get(p.categoryId) || null : null,
-        baseUnit: uomMap.get(p.baseUnitId) || null,
-        units,
-        balances,
-      };
-    });
+    // Group once in linear time instead of filtering the full units and
+    // balances arrays again for every product in the catalogue.
+    for (const pu of puRows) {
+      const productUnitsForProduct = unitsByProduct.get(pu.productId) || [];
+      productUnitsForProduct.push({ ...pu, unit: uomMap.get(pu.unitId) || null });
+      unitsByProduct.set(pu.productId, productUnitsForProduct);
+    }
+    for (const balance of balRows) {
+      const productBalances = balancesByProduct.get(balance.productId) || [];
+      productBalances.push(balance);
+      balancesByProduct.set(balance.productId, productBalances);
+    }
+
+    const enriched = prodRows.map((p) => ({
+      ...p,
+      category: p.categoryId ? catMap.get(p.categoryId) || null : null,
+      baseUnit: uomMap.get(p.baseUnitId) || null,
+      units: unitsByProduct.get(p.id) || [],
+      balances: balancesByProduct.get(p.id) || [],
+    }));
 
     res.json({ data: enriched });
   } catch (err) {
