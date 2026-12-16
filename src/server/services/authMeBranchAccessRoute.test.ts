@@ -68,8 +68,11 @@ before(async () => {
     [tenantId, membership.rows[0].id, assignedBranchId],
   );
   await pool.query(
-    `INSERT INTO cashier_shifts (tenant_id, branch_id, cashier_user_id, status, opening_float)
-     VALUES ($1, $2, $4, 'open', '100.00'), ($1, $3, $4, 'open', '900.00')`,
+    `INSERT INTO cashier_shifts
+      (tenant_id, branch_id, cashier_user_id, status, opening_float, paid_outs_total, expected_cash)
+     VALUES
+      ($1, $2, $4, 'open', '100.00', '0.00', '100.00'),
+      ($1, $3, $4, 'open', '0.00', '900.00', '0.00')`,
     [tenantId, assignedBranchId, unassignedBranchId, user.rows[0].id],
   );
 
@@ -123,4 +126,10 @@ test('cashier /me response includes only assigned branches and their register da
   assert.deepEqual(Object.keys(body.data.openBranchRegisters), [assignedBranchId]);
   assert.deepEqual(Object.keys(body.data.nextShiftFloats), [assignedBranchId]);
   assert.equal(body.data.branches.some((branch) => branch.id === unassignedBranchId), false);
+
+  const unassignedShift = await pool.query(
+    'SELECT paid_outs_total FROM cashier_shifts WHERE tenant_id = $1 AND branch_id = $2',
+    [tenantId, unassignedBranchId],
+  );
+  assert.equal(unassignedShift.rows[0].paid_outs_total, '900.00');
 });
