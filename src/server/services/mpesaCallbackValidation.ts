@@ -25,7 +25,10 @@ export function validateSuccessfulStkCallback(
     ResultCode?: unknown;
     CallbackMetadata?: { Item?: unknown };
   };
-  if (Number(value.ResultCode) !== 0) return 'Safaricom callback does not report a successful payment.';
+  const resultCode = value.ResultCode;
+  const validResultCode = (typeof resultCode === 'number' && Number.isInteger(resultCode)) ||
+    (typeof resultCode === 'string' && /^\\d+$/.test(resultCode));
+  if (!validResultCode || Number(resultCode) !== 0) return 'Safaricom callback does not report a successful payment.';
   const items = value.CallbackMetadata?.Item;
   if (!Array.isArray(items)) return 'Successful Safaricom callback is missing payment metadata.';
   const getItem = (name: string): unknown =>
