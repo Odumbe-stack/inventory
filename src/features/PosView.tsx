@@ -84,6 +84,8 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const setHostEl = workspacePanel?.setHostEl;
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const restoredPosDraftKey = useRef<string | null>(null);
+  const [posDraftReadyKey, setPosDraftReadyKey] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -109,6 +111,10 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   ]);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
+  const activePosDraftKey = dbUser?.id && activeTenant?.id
+    ? `hims:pos-active-cart:${dbUser.id}:${activeTenant.id}:${activeBranchId || 'default'}`
+    : null;
+
 
   // Saved Drafts & Suspended Carts
   const storageKey = `hims_pos_saved_${activeTenant?.id || 'default'}`;
@@ -157,6 +163,71 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const [calcOpen, setCalcOpen] = useState(false);
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
 
+  // Restore the unsent POS cart for this user, business and branch after refresh.
+  // Payment inputs, M-Pesa sessions, checkout dialogs and idempotency keys are never restored.
+  useEffect(() => {
+    if (!activePosDraftKey || loading || products.length === 0 || restoredPosDraftKey.current === activePosDraftKey) return;
+    restoredPosDraftKey.current = activePosDraftKey;
+    try {
+      const raw = window.sessionStorage.getItem(activePosDraftKey);
+      if (!raw) {
+        setCart([]);
+        setSelectedCustomerId('');
+        setInvoiceDiscount('0.00');
+        setNotes('');
+        setPosDraftReadyKey(activePosDraftKey);
+        return;
+      }
+      const saved = JSON.parse(raw) as {
+        items?: Array<{ productId: string; unitId: string; quantity: string; discount: string; customPrice?: string; saveMissingPrice?: boolean }>;
+        customerId?: string; invoiceDiscount?: string; notes?: string;
+        search?: string; selectedCategory?: string; selectedUnitCode?: string;
+      };
+      const productById = new Map(products.map((product) => [product.id, product]));
+      const restored: PosCartLine[] = (saved.items || []).flatMap((item) => {
+        const product = productById.get(item.productId);
+        return product ? [{
+          lineId: crypto.randomUUID(), product, unitId: item.unitId,
+          quantity: item.quantity, discount: item.discount,
+          customPrice: item.customPrice || '', saveMissingPrice: item.saveMissingPrice ?? false,
+        }] : [];
+      });
+      setCart(restored);
+      setSelectedCustomerId(saved.customerId || '');
+      setInvoiceDiscount(saved.invoiceDiscount || '0.00');
+      setNotes(saved.notes || '');
+      setSearch(saved.search || '');
+      setSelectedCategory(saved.selectedCategory || '');
+      setSelectedUnitCode(saved.selectedUnitCode || '');
+      if (restored.length > 0) showToast(`Restored your unsent POS cart (${restored.length} item types).`);
+      setPosDraftReadyKey(activePosDraftKey);
+    } catch {
+      window.sessionStorage.removeItem(activePosDraftKey);
+      setPosDraftReadyKey(activePosDraftKey);
+    }
+  }, [activePosDraftKey, loading, products, showToast]);
+
+  useEffect(() => {
+    if (!activePosDraftKey || posDraftReadyKey !== activePosDraftKey || restoredPosDraftKey.current !== activePosDraftKey) return;
+    try {
+      if (cart.length === 0) {
+        window.sessionStorage.removeItem(activePosDraftKey);
+        return;
+      }
+      window.sessionStorage.setItem(activePosDraftKey, JSON.stringify({
+        items: cart.map((line) => ({
+          productId: line.product.id, unitId: line.unitId, quantity: line.quantity,
+          discount: line.discount, customPrice: line.customPrice,
+          saveMissingPrice: line.saveMissingPrice,
+        })),
+        customerId: selectedCustomerId, invoiceDiscount, notes,
+        search, selectedCategory, selectedUnitCode,
+      }));
+    } catch {
+      // Keep POS usable if browser storage is unavailable or full.
+    }
+  }, [activePosDraftKey, posDraftReadyKey, cart, selectedCustomerId, invoiceDiscount, notes, search, selectedCategory, selectedUnitCode]);
+
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15000);
     return () => clearInterval(timer);
@@ -170,28 +241,41 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
   const loadPosData = useCallback(async (): Promise<Product[]> => {
     setLoading(true);
-    try {
-      const [prodRes, custRes, catRes, unitRes, mpesaCapRes] = await Promise.all([
-        apiFetch<{ data: Product[] }>('/products'),
-        apiFetch<{ data: Customer[] }>('/customers'),
-        apiFetch<{ data: Category[] }>('/categories'),
-        apiFetch<{ data: UnitOfMeasure[] }>('/units'),
-        apiFetch<{ data: MpesaPosCapabilities }>('/mpesa/pos-capabilities').catch(() => null),
-      ]);
-      setProducts(prodRes.data);
-      setCustomers(custRes.data);
-      setCategoriesList(catRes.data);
-      setUnitsList(unitRes.data);
-      if (mpesaCapRes?.data) {
-        setMpesaCapabilities(mpesaCapRes.data);
-      }
-      return prodRes.data;
-    } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to load POS catalogue.', 'error');
-      return [];
-    } finally {
-      setLoading(false);
-    }
+
+    // Render the product catalogue as soon as its own request completes.
+    // Customer, category, unit and M-Pesa setup must not block the POS grid.
+    const productsPromise = apiFetch<{ data: Product[] }>('/products')
+      .then((prodRes) => {
+        setProducts(prodRes.data);
+        return prodRes.data;
+      })
+      .catch((err: unknown) => {
+        showToast((err as Error)?.message || 'Failed to load POS catalogue.', 'error');
+        return [];
+      })
+      .finally(() => setLoading(false));
+
+    // Load supporting POS data independently so a slow optional endpoint
+    // cannot keep the catalogue hidden behind its loading state.
+    void apiFetch<{ data: Customer[] }>('/customers')
+      .then((res) => setCustomers(res.data))
+      .catch(() => showToast('Customers could not be loaded.', 'error'));
+
+    void apiFetch<{ data: Category[] }>('/categories')
+      .then((res) => setCategoriesList(res.data))
+      .catch(() => showToast('Categories could not be loaded.', 'error'));
+
+    void apiFetch<{ data: UnitOfMeasure[] }>('/units')
+      .then((res) => setUnitsList(res.data))
+      .catch(() => showToast('Units of measure could not be loaded.', 'error'));
+
+    void apiFetch<{ data: MpesaPosCapabilities }>('/mpesa/pos-capabilities')
+      .then((res) => setMpesaCapabilities(res.data))
+      .catch(() => {
+        // M-Pesa capability discovery is optional and must never block POS.
+      });
+
+    return productsPromise;
   }, [apiFetch, showToast]);
 
   useEffect(() => {

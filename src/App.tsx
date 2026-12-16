@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/ui/Toast';
 import { WorkspacePanelProvider } from './components/ui/Modal';
@@ -29,7 +29,8 @@ function SectionLoading() {
 }
 
 function HimsWorkspace() {
-  const { authUser, activeTenant, branches, loading, authError, signOut } = useAuth();
+  const { authUser, activeTenant, branches, loading, authError, signOut, hasPermission } = useAuth();
+  const restoredNavigationKey = useRef<string | null>(null);
   const [activeNav, setActiveNav] = useState<NavSectionKey>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -37,6 +38,48 @@ function HimsWorkspace() {
     }
     return 'dashboard';
   });
+
+  // Restore the last workspace section per signed-in user and business.
+  // sessionStorage is tab-scoped and stores navigation only, never credentials or payment state.
+  const navigationStorageKey = authUser && activeTenant
+    ? `hims:last-section:${authUser.uid}:${activeTenant.id}`
+    : null;
+
+  useLayoutEffect(() => {
+    if (!navigationStorageKey) {
+      restoredNavigationKey.current = null;
+      return;
+    }
+
+    if (restoredNavigationKey.current !== navigationStorageKey) {
+      const savedSection = window.sessionStorage.getItem(navigationStorageKey);
+      const validSections: NavSectionKey[] = [
+        'dashboard', 'pos', 'quotations', 'sales', 'returns', 'shifts',
+        'products', 'inventory', 'transfers', 'purchasing', 'customers',
+        'expenses', 'reports', 'admin-users', 'admin-settings', 'admin-audit',
+      ];
+      const requiredPermission: Partial<Record<NavSectionKey, string>> = {
+        pos: 'pos:sell',
+        quotations: 'pos:sell',
+        returns: 'returns:process',
+        inventory: 'inventory:view',
+        transfers: 'inventory:transfer',
+        reports: 'reports:view',
+        'admin-users': 'admin:users',
+        'admin-settings': 'admin:settings',
+        'admin-audit': 'admin:audit',
+      };
+      const savedPermission = savedSection ? requiredPermission[savedSection as NavSectionKey] : undefined;
+      const savedSectionIsAllowed = !savedPermission || hasPermission(savedPermission);
+      if (savedSection && validSections.includes(savedSection as NavSectionKey) && savedSectionIsAllowed) {
+        setActiveNav(savedSection as NavSectionKey);
+      }
+      restoredNavigationKey.current = navigationStorageKey;
+      return;
+    }
+
+    window.sessionStorage.setItem(navigationStorageKey, activeNav);
+  }, [navigationStorageKey, activeNav, hasPermission]);
 
   if (loading) {
     return (
