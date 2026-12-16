@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -55,7 +55,7 @@ function defaultValidUntilDate(): string {
 }
 
 export function QuotationsView() {
-  const { activeTenant, activeBranchId, branches, hasPermission, apiFetch, refreshSession } = useAuth();
+  const { dbUser, activeTenant, activeBranchId, branches, hasPermission, apiFetch, refreshSession } = useAuth();
   const { showToast } = useToast();
 
   const [quotations, setQuotations] = useState<Quotation[]>([]);
@@ -74,6 +74,10 @@ export function QuotationsView() {
   const [invoiceDiscount, setInvoiceDiscount] = useState('0.00');
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([]);
+  const quotationDraftRestored = useRef(false);
+  const quotationDraftKey = dbUser?.id && activeTenant?.id
+    ? `hims:quotation-editor:${dbUser.id}:${activeTenant.id}:${activeBranchId || 'default'}`
+    : null;
   const [productSearch, setProductSearch] = useState('');
   const [savingQuote, setSavingQuote] = useState(false);
 
@@ -124,6 +128,57 @@ export function QuotationsView() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Recover an unfinished quotation editor after refresh or navigation away.
+  // Persist only editable quote fields and product IDs; never persist finalize/payment state.
+  useEffect(() => {
+    if (!quotationDraftKey || loading || products.length === 0 || quotationDraftRestored.current) return;
+    quotationDraftRestored.current = true;
+    try {
+      const raw = window.sessionStorage.getItem(quotationDraftKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        customerId?: string; validUntil?: string; invoiceDiscount?: string; notes?: string;
+        lines?: Array<{ lineId?: string; productId: string; unitId: string; quantity: string; unitPrice: string; discount: string }>;
+        editingQuoteId?: string | null;
+      };
+      const productById = new Map(products.map((product) => [product.id, product]));
+      const restoredLines: DraftLine[] = (saved.lines || []).flatMap((line) => {
+        const product = productById.get(line.productId);
+        return product ? [{
+          lineId: line.lineId || crypto.randomUUID(), product, unitId: line.unitId,
+          quantity: line.quantity, unitPrice: line.unitPrice, discount: line.discount,
+        }] : [];
+      });
+      if (restoredLines.length > 0 || saved.customerId || saved.notes || saved.editingQuoteId) {
+        setCustomerId(saved.customerId || '');
+        setValidUntil(saved.validUntil || defaultValidUntilDate());
+        setInvoiceDiscount(saved.invoiceDiscount || '0.00');
+        setNotes(saved.notes || '');
+        setLines(restoredLines);
+        setEditorOpen(true);
+        showToast('Your unfinished quotation has been restored.');
+      }
+    } catch {
+      window.sessionStorage.removeItem(quotationDraftKey);
+    }
+  }, [quotationDraftKey, loading, products, showToast]);
+
+  useEffect(() => {
+    if (!quotationDraftKey || !editorOpen) return;
+    try {
+      window.sessionStorage.setItem(quotationDraftKey, JSON.stringify({
+        customerId, validUntil, invoiceDiscount, notes,
+        lines: lines.map((line) => ({
+          lineId: line.lineId, productId: line.product.id, unitId: line.unitId,
+          quantity: line.quantity, unitPrice: line.unitPrice, discount: line.discount,
+        })),
+        editingQuoteId: editingQuote?.id || null,
+      }));
+    } catch {
+      // Keep the editor usable if browser storage is unavailable or full.
+    }
+  }, [quotationDraftKey, editorOpen, customerId, validUntil, invoiceDiscount, notes, lines, editingQuote]);
 
   const getBranchStock = useCallback(
     (product: Product, branchIdOverride?: string) => {
