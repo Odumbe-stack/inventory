@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/ui/Toast';
 import { WorkspacePanelProvider } from './components/ui/Modal';
@@ -45,7 +45,7 @@ function HimsWorkspace() {
     ? `hims:last-section:${authUser.uid}:${activeTenant.id}`
     : null;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!navigationStorageKey) {
       restoredNavigationKey.current = null;
       return;
