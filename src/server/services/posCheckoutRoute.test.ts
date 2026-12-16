@@ -560,19 +560,20 @@ test('M-Pesa finalization rejects callback amount and phone mismatches without p
     const token = randomBytes(32).toString('hex');
     await createMpesaIntent(entry.id, token);
     const callback = await postMpesaCallback(entry.id, token, mpesaCallback(entry.id, 0, entry.amount, entry.phone, entry.receipt));
-    assert.equal(callback.status, 200);
-    // Confirm through the real STK Query route; callback metadata remains authoritative.
+    // Mismatched successful callback metadata is rejected before it can be recorded.
+    assert.equal(callback.status, 400);
     const query = await queryMpesaIntent(entry.id, 0, 'The service request is processed successfully.');
     assert.equal(query.status, 200);
     const queryBody = await query.json() as { data: { status: string; hasCallback: boolean } };
     assert.equal(queryBody.data.status, 'succeeded');
-    assert.equal(queryBody.data.hasCallback, true);
+    assert.equal(queryBody.data.hasCallback, false);
     const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
       method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: entry.id }),
     });
     assert.equal(complete.status, 409);
-    const intent = await pool.query('SELECT sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1', [entry.id]);
+    const intent = await pool.query('SELECT sale_id, callback_payload FROM mpesa_payment_intents WHERE checkout_request_id = $1', [entry.id]);
     assert.equal(intent.rows[0].sale_id, null);
+    assert.equal(intent.rows[0].callback_payload, null);
   }
 
   const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
@@ -588,14 +589,16 @@ test('M-Pesa finalization rejects callback amount and phone mismatches without p
 test('M-Pesa callback rejects malformed token and checkout request identifier', async () => {
   const malformed = await fetch(`${baseUrl}/mpesa/callback?token=not-a-token`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ Body: { stkCallback: { CheckoutRequestID: 'ws_CO_BAD', ResultCode: 0 } } }),
+    body: JSON.stringify({ Body: { stkCallback: { CheckoutRequestID: 'ws_CO_BAD', ResultCode: 0, ResultDesc: 'Success' } } }),
   });
+  // Well-formed callback with an invalid per-intent token is unauthorized.
   assert.equal(malformed.status, 403);
   const missingId = await fetch(`${baseUrl}/mpesa/callback?token=${callbackToken}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ Body: { stkCallback: { ResultCode: 0 } } }),
+    body: JSON.stringify({ Body: { stkCallback: { ResultCode: 0, ResultDesc: 'Success' } } }),
   });
-  assert.equal(missingId.status, 403);
+  // Structurally invalid payloads are rejected before authentication lookup.
+  assert.equal(missingId.status, 400);
 });
 
 
