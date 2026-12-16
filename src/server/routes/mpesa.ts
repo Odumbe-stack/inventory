@@ -257,7 +257,7 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
            result_code = $2, result_description = $3,
            mpesa_receipt_number = CASE WHEN $2 = 4999 THEN NULL ELSE $4 END,
            transaction_date = CASE WHEN $2 = 4999 THEN NULL ELSE $5 END,
-           callback_payload = CASE WHEN $2 = 4999 THEN NULL ELSE $6 END,
+           callback_payload = CASE WHEN $2 = 4999 THEN NULL ELSE $6::jsonb END,
            status = CASE
              WHEN $2 = 4999 THEN 'pending'
              WHEN $2 = 0 AND status = 'succeeded' THEN 'succeeded'
