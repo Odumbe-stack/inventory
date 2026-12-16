@@ -42,6 +42,24 @@ export async function bootstrapInitialTenantIfEmpty(
 
   const normalizedEmail = user.email.trim().toLowerCase();
 
+  // The common path is an already-registered user. Check before taking the
+  // global first-business lock so routine sign-ins do not serialize with each
+  // other or with a first-time business registration.
+  const [existingMembership] = await db
+    .select({ tenantId: tenantUsers.tenantId })
+    .from(tenantUsers)
+    .where(
+      and(
+        eq(tenantUsers.userId, user.id),
+        eq(tenantUsers.status, 'active')
+      )
+    )
+    .limit(1);
+
+  if (existingMembership) {
+    return existingMembership.tenantId;
+  }
+
   return db.transaction(async (tx) => {
     // Serialize first-tenant creation across concurrent requests and instances.
     await tx.execute(
