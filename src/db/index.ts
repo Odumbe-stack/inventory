@@ -191,6 +191,56 @@ export async function checkDatabaseConnection(): Promise<void> {
   }
 }
 
+
+async function isSchemaReadyForRuntime(client: import('pg').PoolClient): Promise<boolean> {
+  const result = await client.query<{ ready: boolean }>(`
+    SELECT
+      to_regclass('public.products') IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('public.products')
+          AND attname = 'allow_decimal_quantity'
+          AND NOT attisdropped
+      )
+      AND to_regclass('public.tenant_users') IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('public.tenant_users')
+          AND attname = 'branch_assignments_initialized'
+          AND NOT attisdropped
+      )
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('public.tenant_users')
+          AND attname = 'permissions_initialized'
+          AND NOT attisdropped
+      )
+      AND to_regclass('public.branches') IS NOT NULL
+      AND to_regclass('public.tenant_user_branches') IS NOT NULL
+      AND to_regclass('public.mpesa_payment_intents') IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute
+        WHERE attrelid = to_regclass('public.mpesa_payment_intents')
+          AND attname = 'callback_token_hash'
+          AND NOT attisdropped
+      )
+      AND to_regclass('public.mpesa_tenant_configs') IS NOT NULL
+      AND to_regclass('public.mpesa_incoming_transactions') IS NOT NULL
+      AND to_regclass('public.branches_id_tenant_uidx') IS NOT NULL
+      AND to_regclass('public.tenant_users_id_tenant_uidx') IS NOT NULL
+      AND to_regclass('public.tenant_user_branches_tenant_membership_idx') IS NOT NULL
+      AND to_regclass('public.tenant_user_branches_tenant_branch_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_intents_tenant_created_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_intents_status_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_intents_sale_id_unique_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_incoming_tenant_status_time_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_incoming_tenant_branch_idx') IS NOT NULL
+      AND to_regclass('public.mpesa_incoming_account_reference_idx') IS NOT NULL
+      AS ready
+  `);
+  return result.rows[0]?.ready === true;
+}
+
 export async function ensureSchemaUpgrades(): Promise<void> {
   if (global._schemaUpgradesDone) return;
   if (!global._schemaUpgradesPromise) {
@@ -199,7 +249,22 @@ export async function ensureSchemaUpgrades(): Promise<void> {
       const client = await pool.connect();
       const schemaUpgradeLock = 731946205;
       try {
+        // Serverless instances are short-lived. Most requests arrive after the
+        // schema has already been upgraded, so check PostgreSQL's catalog first
+        // and avoid taking a DDL advisory lock on every cold start.
+        if (await isSchemaReadyForRuntime(client)) {
+          global._schemaUpgradesDone = true;
+          return;
+        }
+
         await client.query('SELECT pg_advisory_lock($1)', [schemaUpgradeLock]);
+
+        // Another serverless instance may have completed the upgrade while this
+        // instance waited for the advisory lock.
+        if (await isSchemaReadyForRuntime(client)) {
+          global._schemaUpgradesDone = true;
+          return;
+        }
         await client.query(
         'ALTER TABLE "products" ADD COLUMN IF NOT EXISTS "allow_decimal_quantity" boolean DEFAULT true NOT NULL;'
       );
