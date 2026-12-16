@@ -60,4 +60,5 @@ test('rejects missing receipt and malformed transaction date', () => {
 test('rejects missing metadata and non-success result codes', () => {
   assert.match(validateSuccessfulStkCallback({ ResultCode: 0 }, intent) || '', /metadata/i);
   assert.match(validateSuccessfulStkCallback({ ResultCode: 1032 }, intent) || '', /successful/i);
+  assert.match(validateSuccessfulStkCallback({ ResultCode: null, CallbackMetadata: { Item: [] } }, intent) || '', /successful/i);
 });
