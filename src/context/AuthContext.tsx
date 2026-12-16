@@ -235,6 +235,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         data: { subscription },
       } = client.auth.onAuthStateChange((_event, session) => {
         if (!active) return;
+        // getSession() already loaded this session; ignore Supabase's duplicate INITIAL_SESSION event.
+        if (_event === 'INITIAL_SESSION' && session?.access_token === initialSessionTokenRef.current) return;
         if (session?.user && session.access_token) {
           const meta = (session.user.user_metadata || {}) as Record<string, unknown>;
           setAuthUser({
