@@ -170,28 +170,41 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
 
   const loadPosData = useCallback(async (): Promise<Product[]> => {
     setLoading(true);
-    try {
-      const [prodRes, custRes, catRes, unitRes, mpesaCapRes] = await Promise.all([
-        apiFetch<{ data: Product[] }>('/products'),
-        apiFetch<{ data: Customer[] }>('/customers'),
-        apiFetch<{ data: Category[] }>('/categories'),
-        apiFetch<{ data: UnitOfMeasure[] }>('/units'),
-        apiFetch<{ data: MpesaPosCapabilities }>('/mpesa/pos-capabilities').catch(() => null),
-      ]);
-      setProducts(prodRes.data);
-      setCustomers(custRes.data);
-      setCategoriesList(catRes.data);
-      setUnitsList(unitRes.data);
-      if (mpesaCapRes?.data) {
-        setMpesaCapabilities(mpesaCapRes.data);
-      }
-      return prodRes.data;
-    } catch (err: unknown) {
-      showToast((err as Error)?.message || 'Failed to load POS catalogue.', 'error');
-      return [];
-    } finally {
-      setLoading(false);
-    }
+
+    // Render the product catalogue as soon as its own request completes.
+    // Customer, category, unit and M-Pesa setup must not block the POS grid.
+    const productsPromise = apiFetch<{ data: Product[] }>('/products')
+      .then((prodRes) => {
+        setProducts(prodRes.data);
+        return prodRes.data;
+      })
+      .catch((err: unknown) => {
+        showToast((err as Error)?.message || 'Failed to load POS catalogue.', 'error');
+        return [];
+      })
+      .finally(() => setLoading(false));
+
+    // Load supporting POS data independently so a slow optional endpoint
+    // cannot keep the catalogue hidden behind its loading state.
+    void apiFetch<{ data: Customer[] }>('/customers')
+      .then((res) => setCustomers(res.data))
+      .catch(() => showToast('Customers could not be loaded.', 'error'));
+
+    void apiFetch<{ data: Category[] }>('/categories')
+      .then((res) => setCategoriesList(res.data))
+      .catch(() => showToast('Categories could not be loaded.', 'error'));
+
+    void apiFetch<{ data: UnitOfMeasure[] }>('/units')
+      .then((res) => setUnitsList(res.data))
+      .catch(() => showToast('Units of measure could not be loaded.', 'error'));
+
+    void apiFetch<{ data: MpesaPosCapabilities }>('/mpesa/pos-capabilities')
+      .then((res) => setMpesaCapabilities(res.data))
+      .catch(() => {
+        // M-Pesa capability discovery is optional and must never block POS.
+      });
+
+    return productsPromise;
   }, [apiFetch, showToast]);
 
   useEffect(() => {
