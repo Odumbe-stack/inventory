@@ -447,6 +447,40 @@ test('a later conflicting failure callback cannot overwrite the first successful
   assert.equal(intent.rows[0].mpesa_receipt_number, 'QABORDER01');
 });
 
+test('successful STK Query without an authenticated callback cannot finalize a sale', async () => {
+  const checkoutId = 'ws_CO_POS_QUERY_WITHOUT_CALLBACK_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+
+  const query = await queryMpesaIntent(checkoutId, 0, 'The service request is processed successfully.');
+  assert.equal(query.status, 200);
+  const queryBody = await query.json() as { data: { status: string; hasCallback: boolean } };
+  assert.equal(queryBody.data.status, 'succeeded');
+  assert.equal(queryBody.data.hasCallback, false);
+
+  const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  assert.equal(complete.status, 409);
+
+  const intent = await pool.query('SELECT status, callback_payload, mpesa_receipt_number, sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].status, 'succeeded');
+  assert.equal(intent.rows[0].callback_payload, null);
+  assert.equal(intent.rows[0].mpesa_receipt_number, null);
+  assert.equal(intent.rows[0].sale_id, null);
+
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2', [tenantId, 'mpesa:' + checkoutId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference IS NOT NULL AND sale_id IN (SELECT id FROM sales WHERE tenant_id = $1 AND idempotency_key = $2)", [tenantId, 'mpesa:' + checkoutId]);
+  assert.equal(Number(afterStock.rows[0].quantity), Number(beforeStock.rows[0].quantity));
+  assert.deepEqual(afterShift.rows[0], beforeShift.rows[0]);
+  assert.equal(sales.rows[0].count, 0);
+  assert.equal(payments.rows[0].count, 0);
+});
+
 test('M-Pesa finalization rejects callback amount and phone mismatches without posting a sale', async () => {
   const cases = [
     { id: 'ws_CO_POS_BAD_AMOUNT_001', amount: 74, phone: 254712345678, receipt: 'QABAMOUNT01' },
@@ -460,8 +494,12 @@ test('M-Pesa finalization rejects callback amount and phone mismatches without p
     await createMpesaIntent(entry.id, token);
     const callback = await postMpesaCallback(entry.id, token, mpesaCallback(entry.id, 0, entry.amount, entry.phone, entry.receipt));
     assert.equal(callback.status, 200);
-    // Simulate the separately authenticated successful STK Query result.
-    await pool.query("UPDATE mpesa_payment_intents SET status = 'succeeded', result_code = 0 WHERE checkout_request_id = $1", [entry.id]);
+    // Confirm through the real STK Query route; callback metadata remains authoritative.
+    const query = await queryMpesaIntent(entry.id, 0, 'The service request is processed successfully.');
+    assert.equal(query.status, 200);
+    const queryBody = await query.json() as { data: { status: string; hasCallback: boolean } };
+    assert.equal(queryBody.data.status, 'succeeded');
+    assert.equal(queryBody.data.hasCallback, true);
     const complete = await fetch(`${baseUrl}/mpesa/complete-sale`, {
       method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: entry.id }),
     });
