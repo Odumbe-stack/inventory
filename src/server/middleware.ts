@@ -118,7 +118,14 @@ export async function requireTenantContext(req: AuthRequest, res: Response, next
   }
 
   try {
-    await ensureSchemaUpgrades();
+    // The legacy runtime schema bootstrap includes M-Pesa DDL and takes a
+    // database-wide advisory lock. Running it on every cold-started HIMS
+    // request causes ordinary dashboard/API calls to queue behind DDL work.
+    // Keep its existing behavior for M-Pesa endpoints only; the HIMS schema
+    // prerequisites were verified as already present in the connected DB.
+    if (req.originalUrl.startsWith('/api/v1/mpesa/')) {
+      await ensureSchemaUpgrades();
+    }
     const requestedTenantId = req.headers['x-tenant-id'] as string | undefined;
 
     // Fetch all active memberships for this user (by userId or email)
