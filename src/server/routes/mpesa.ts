@@ -663,7 +663,7 @@ mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, req
     );
     await pool.query(
       `INSERT INTO audit_logs (tenant_id, actor_user_id, actor_email, action, entity_type, entity_id, summary)
-       VALUES ($1,$2,$3,'MPESA_BUSINESS_CONFIG_UPDATED','tenant',$1,$4)`,
+       VALUES ($1,$2,$3,'MPESA_BUSINESS_CONFIG_UPDATED','tenant',$1::text,$4)`,
       [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode, accountType, environment })]
     );
     return res.json({ data: saved.rows[0], message: 'Credentials encrypted and saved. Register the Safaricom C2B callback URLs before enabling payments.' });
