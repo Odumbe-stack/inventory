@@ -393,7 +393,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         activeMembership,
         branches,
         activeBranchId,
-        setActiveBranchId,
+        setActiveBranchId: updateActiveBranchId,
         openShifts,
         openBranchRegisters,
         nextShiftFloats,
