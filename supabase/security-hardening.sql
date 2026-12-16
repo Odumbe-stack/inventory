@@ -15,6 +15,7 @@ BEGIN
     FROM pg_tables
     WHERE schemaname = 'public'
       AND left(tablename, 6) <> 'mpesa_'
+      AND tablename NOT IN ('payments', 'supplier_payments')
   LOOP
     EXECUTE format(
       'REVOKE ALL PRIVILEGES ON TABLE public.%I FROM anon, authenticated',
