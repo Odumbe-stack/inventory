@@ -265,7 +265,10 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
        WHERE id = $7
          AND (checkout_request_id IS NULL OR checkout_request_id = $1)
          AND callback_payload IS NULL
-         AND status IN ('pending','callback_received','succeeded')`,
+         AND (
+           status IN ('pending','callback_received','succeeded')
+           OR (status = 'failed' AND result_code = 4999)
+         )`,
       [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body, callbackIntent.id]
     );
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
@@ -327,7 +330,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     // return the persisted state and M-Pesa receipt code right away.
     if (
       (intentRow.status === 'succeeded' && intentRow.has_callback) ||
-      intentRow.status === 'failed' ||
+      (intentRow.status === 'failed' && !isDarajaPendingResult(intentRow.result_code, intentRow.result_description)) ||
       intentRow.status === 'expired'
     ) {
       return res.json({
@@ -374,6 +377,17 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     // is still processing. These are non-terminal states: never persist them
     // as failed, and never let them authorize sale completion.
     if (isDarajaPendingResult(query.ResultCode, query.ResultDesc, query.errorCode, query.errorMessage)) {
+      // Recover only rows previously misclassified as failed by the old 4999 bug.
+      // This is a payment-intent status correction, not a sale or stock mutation.
+      if (intentRow.status === 'failed' && isDarajaPendingResult(intentRow.result_code, intentRow.result_description)) {
+        await pool.query(
+          `UPDATE mpesa_payment_intents
+           SET status = 'pending', updated_at = now()
+           WHERE checkout_request_id = $1 AND tenant_id = $2
+             AND status = 'failed' AND result_code = 4999`,
+          [checkoutRequestId, req.tenant!.id]
+        );
+      }
       return res.json({
         data: {
           checkoutRequestId,
@@ -410,7 +424,10 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
              END,
              updated_at = now()
          WHERE checkout_request_id = $1 AND tenant_id = $4
-           AND status IN ('pending','callback_received')
+           AND (
+             status IN ('pending','callback_received')
+             OR (status = 'failed' AND result_code = 4999)
+           )
          RETURNING status, result_code, result_description, mpesa_receipt_number,
                    transaction_date, (callback_payload IS NOT NULL) AS has_callback`,
         [checkoutRequestId, resultCode, String(query.ResultDesc || ''), req.tenant!.id]
