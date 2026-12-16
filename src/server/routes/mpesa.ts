@@ -6,6 +6,7 @@ import { auditLogs, branches, payments, products, productUnits, saleItems, sales
 import { isWholeMilli, multiplyQtyByFactor, toMilli } from '../decimal.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
+import { isDarajaPendingResult } from '../services/mpesaStatus.ts';
 import { AuthRequest, canAccessBranch, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
@@ -369,17 +370,22 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
       errorMessage?: string;
     }>(response, 'STK Query');
 
-    // Daraja returns errorCode 500.001.1001 while the user has not yet submitted their M-Pesa PIN.
-    if (!response.ok && (query.errorCode === '500.001.1001' || (query.errorMessage || '').toLowerCase().includes('being processed'))) {
+    // Daraja can return 4999 (or 500.001.1001) while the customer/payment
+    // is still processing. These are non-terminal states: never persist them
+    // as failed, and never let them authorize sale completion.
+    if (isDarajaPendingResult(query.ResultCode, query.ResultDesc, query.errorCode, query.errorMessage)) {
       return res.json({
         data: {
           checkoutRequestId,
-          resultCode: intentRow.result_code ?? null,
-          resultDescription: query.errorMessage || 'Waiting for customer to enter M-Pesa PIN...',
-          status: intentRow.status,
+          resultCode: intentRow.has_callback ? intentRow.result_code ?? null : query.ResultCode ?? intentRow.result_code ?? null,
+          resultDescription: intentRow.has_callback
+            ? intentRow.result_description || 'Safaricom callback received; awaiting final confirmation.'
+            : query.ResultDesc || query.errorMessage || 'M-Pesa payment is still processing.',
+          status: intentRow.status === 'callback_received' ? 'callback_received' : 'pending',
           mpesaReceiptNumber: intentRow.mpesa_receipt_number || null,
           transactionDate: intentRow.transaction_date || null,
           hasCallback: Boolean(intentRow.has_callback),
+          note: 'Payment is not confirmed yet. No sale or stock deduction has been made.',
         },
       });
     }
@@ -399,6 +405,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
                WHEN status = 'callback_received' AND $2 = 0 THEN 'succeeded'
                WHEN status = 'callback_received' THEN 'callback_received'
                WHEN $2 = 0 THEN 'succeeded'
+               WHEN $2 = 4999 THEN 'pending'
                ELSE 'failed'
              END,
              updated_at = now()
