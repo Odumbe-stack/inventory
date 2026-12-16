@@ -157,6 +157,22 @@ test('split cash and card checkout creates one sale, reduces stock once and coun
   assert.equal(Number(body.data.balanceDue), 0);
   assert.deepEqual(body.data.payments.map((p) => [p.method, Number(p.amount)]), [['cash', 40], ['card', 60]]);
 
+  // Receipt view must be able to load complete item and payment details from
+  // the dedicated sale endpoint, not rely on a potentially abbreviated list row.
+  const detailResponse = await fetch(`${baseUrl}/sales/${body.data.id}`, { headers: authHeaders });
+  assert.equal(detailResponse.status, 200);
+  const detailBody = await detailResponse.json() as {
+    data: {
+      items: Array<{ productName: string; unitName: string; quantity: string }>;
+      payments: Array<{ method: string; amount: string }>;
+    };
+  };
+  assert.equal(detailBody.data.items.length, 1);
+  assert.equal(detailBody.data.items[0].productName, 'Checkout Test Product');
+  assert.equal(detailBody.data.items[0].unitName, 'Each');
+  assert.equal(Number(detailBody.data.items[0].quantity), 1);
+  assert.deepEqual(detailBody.data.payments.map((p) => [p.method, Number(p.amount)]), [['cash', 40], ['card', 60]]);
+
   const stock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   assert.equal(Number(stock.rows[0].quantity), 19);
   const shift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);

@@ -27,6 +27,7 @@ on:
       - release/phase4-security-hardening
     paths:
       - 'src/server/routes/purchasingAndContacts.ts'
+      - 'src/features/DashboardView.tsx'
       - 'src/server/routes/catalogueAndInventory.ts'
       - 'src/server/middleware.ts'
       - 'src/server/services/supplierPaymentRoute.test.ts'

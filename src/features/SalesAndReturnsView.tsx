@@ -2100,11 +2100,18 @@ export function SalesAndReturnsView({
         >
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               const sale = openActionMenu.sale;
               setOpenActionMenu(null);
-              setReceiptSale(sale);
-              setIsReprint(false);
+              try {
+                // Load the authoritative sale record before opening the receipt so
+                // item and payment details are never dependent on the list payload.
+                const response = await apiFetch<{ data: Sale }>(`/sales/${sale.id}`);
+                setReceiptSale(response.data);
+                setIsReprint(false);
+              } catch (err: unknown) {
+                showToast((err as Error)?.message || 'Failed to load receipt details.', 'error');
+              }
             }}
             className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5"
           >
