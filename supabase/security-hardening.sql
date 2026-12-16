@@ -2,7 +2,7 @@
 -- The application accesses business data through its authenticated Express API
 -- and PostgreSQL connection; the browser Supabase client is used for Auth only.
 -- Keep service_role grants unchanged for trusted server-side operations.
--- M-Pesa tables are deliberately excluded from this remediation.
+-- M-Pesa integration tables and both payment ledgers are deliberately excluded from this remediation.
 
 BEGIN;
 
