@@ -660,6 +660,34 @@ async function tenantDarajaToken(config: { consumer_key_encrypted: string; consu
   return data.access_token;
 }
 
+// Read recent STK payment attempts for the authenticated tenant. This is
+// intentionally read-only and never exposes checkout payloads, callback payloads,
+// callback-token hashes, or Daraja credentials.
+mpesaRouter.get('/mpesa/payment-intents', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
+  try {
+    const requestedLimit = Number(req.query.limit || 100);
+    const limit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(1, Math.floor(requestedLimit))) : 100;
+    const result = await pool.query(
+      `SELECT i.id, i.branch_id, b.name AS branch_name, i.phone_number, i.amount,
+              i.account_reference, i.checkout_request_id, i.merchant_request_id,
+              i.status, i.result_code, i.result_description, i.mpesa_receipt_number,
+              i.transaction_date, (i.callback_payload IS NOT NULL) AS has_callback,
+              i.sale_id, i.created_at, i.updated_at
+       FROM mpesa_payment_intents i
+       LEFT JOIN branches b ON b.id = i.branch_id AND b.tenant_id = i.tenant_id
+       WHERE i.tenant_id = $1
+       ORDER BY i.created_at DESC
+       LIMIT $2`,
+      [req.tenant!.id, limit]
+    );
+    const visibleRows = result.rows.filter((row: { branch_id: string }) => canAccessBranch(req, row.branch_id));
+    return res.json({ data: visibleRows });
+  } catch (error) {
+    console.error('[M-Pesa] Payment history lookup failed:', error);
+    return res.status(500).json({ error: 'Unable to load M-Pesa payment history.' });
+  }
+});
+
 // Business owner/authorized settings administrator saves their own Paybill.
 // The app remains inactive until Safaricom callback registration succeeds.
 mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, requirePermission('admin:settings'), async (req: AuthRequest, res) => {
