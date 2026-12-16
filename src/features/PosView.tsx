@@ -573,13 +573,37 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
       stkSession.status === 'pending' ||
       stkSession.status === 'callback_received' ||
       (stkSession.status === 'succeeded' && !stkSession.hasCallback);
-    if (!isWaiting || !stkSession.checkoutRequestId || submitting) return;
+    const checkoutRequestId = stkSession.checkoutRequestId;
+    if (!isWaiting || !checkoutRequestId || submitting) return;
 
-    const timer = window.setInterval(() => {
-      void fetchStkStatus(stkSession.checkoutRequestId);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [checkoutModal.open, stkSession, submitting, fetchStkStatus]);
+    // Give Safaricom time to deliver the STK prompt before the first status query.
+    // Back off progressively to avoid repeatedly querying while the customer responds.
+    const pollDelays = [10_000, 15_000, 20_000];
+    let timeout: number | undefined;
+    let cancelled = false;
+
+    const scheduleNextPoll = (attempt: number) => {
+      const delay = pollDelays[Math.min(attempt, pollDelays.length - 1)];
+      timeout = window.setTimeout(async () => {
+        if (cancelled) return;
+        await fetchStkStatus(checkoutRequestId);
+        if (!cancelled) scheduleNextPoll(attempt + 1);
+      }, delay);
+    };
+
+    scheduleNextPoll(0);
+    return () => {
+      cancelled = true;
+      if (timeout !== undefined) window.clearTimeout(timeout);
+    };
+  }, [
+    checkoutModal.open,
+    stkSession?.status,
+    stkSession?.checkoutRequestId,
+    stkSession?.hasCallback,
+    submitting,
+    fetchStkStatus,
+  ]);
 
   const buildCheckoutPayload = () => {
     if (cart.length === 0) return null;
