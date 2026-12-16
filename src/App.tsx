@@ -1,21 +1,32 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/ui/Toast';
 import { WorkspacePanelProvider } from './components/ui/Modal';
 import { AppShell, NavSectionKey } from './components/layout/AppShell';
 import { SignInScreen } from './features/SignInScreen';
-import { DashboardView } from './features/DashboardView';
-import { PosView } from './features/PosView';
-import { QuotationsView } from './features/QuotationsView';
-import { SalesAndReturnsView } from './features/SalesAndReturnsView';
-import { ShiftsView } from './features/ShiftsView';
-import { ProductsAndUnitsView } from './features/ProductsAndUnitsView';
-import { InventoryView } from './features/InventoryView';
-import { PurchasingView } from './features/PurchasingView';
-import { CustomersView } from './features/CustomersView';
-import { ExpensesView } from './features/ExpensesView';
-import { ReportsView } from './features/ReportsView';
-import { AdminView } from './features/AdminView';
+
+// Keep the initial workspace bundle small. Each major screen is downloaded only
+// when the user opens it, instead of loading every feature during sign-in.
+const DashboardView = lazy(() => import('./features/DashboardView').then((m) => ({ default: m.DashboardView })));
+const PosView = lazy(() => import('./features/PosView').then((m) => ({ default: m.PosView })));
+const QuotationsView = lazy(() => import('./features/QuotationsView').then((m) => ({ default: m.QuotationsView })));
+const SalesAndReturnsView = lazy(() => import('./features/SalesAndReturnsView').then((m) => ({ default: m.SalesAndReturnsView })));
+const ShiftsView = lazy(() => import('./features/ShiftsView').then((m) => ({ default: m.ShiftsView })));
+const ProductsAndUnitsView = lazy(() => import('./features/ProductsAndUnitsView').then((m) => ({ default: m.ProductsAndUnitsView })));
+const InventoryView = lazy(() => import('./features/InventoryView').then((m) => ({ default: m.InventoryView })));
+const PurchasingView = lazy(() => import('./features/PurchasingView').then((m) => ({ default: m.PurchasingView })));
+const CustomersView = lazy(() => import('./features/CustomersView').then((m) => ({ default: m.CustomersView })));
+const ExpensesView = lazy(() => import('./features/ExpensesView').then((m) => ({ default: m.ExpensesView })));
+const ReportsView = lazy(() => import('./features/ReportsView').then((m) => ({ default: m.ReportsView })));
+const AdminView = lazy(() => import('./features/AdminView').then((m) => ({ default: m.AdminView })));
+
+function SectionLoading() {
+  return (
+    <div className="flex min-h-[40vh] items-center justify-center" role="status" aria-live="polite">
+      <div className="text-sm font-medium text-slate-600">Loading section...</div>
+    </div>
+  );
+}
 
 function HimsWorkspace() {
   const { authUser, activeTenant, branches, loading, authError, signOut } = useAuth();
@@ -99,12 +110,16 @@ function HimsWorkspace() {
   };
 
   if (activeNav === 'pos') {
-    return <PosView onNavigate={setActiveNav} />;
+    return (
+      <Suspense fallback={<SectionLoading />}>
+        <PosView onNavigate={setActiveNav} />
+      </Suspense>
+    );
   }
 
   return (
     <AppShell activeNav={activeNav} onNavigate={setActiveNav}>
-      {renderSection()}
+      <Suspense fallback={<SectionLoading />}>{renderSection()}</Suspense>
     </AppShell>
   );
 }
