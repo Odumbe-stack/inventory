@@ -350,7 +350,7 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
       return res.status(400).json({ error: 'checkoutRequestId is required.' });
     }
     const intentResult = await pool.query(
-      `SELECT checkout_request_id, branch_id, status, result_code, result_description,
+      `SELECT checkout_request_id, merchant_request_id, branch_id, status, result_code, result_description,
               mpesa_receipt_number, transaction_date,
               (callback_payload IS NOT NULL) AS has_callback
        FROM mpesa_payment_intents
@@ -414,6 +414,16 @@ mpesaRouter.post('/mpesa/stk-query', requireAuth, requireTenantContext, requireP
     // tenant. Never reconcile an intent using a response for another checkout.
     if (query.CheckoutRequestID && query.CheckoutRequestID !== checkoutRequestId) {
       return res.status(502).json({ error: 'Daraja STK Query response did not match the requested payment.' });
+    }
+    const hasConclusiveQueryResult = response.ok && query.ResponseCode === '0' && query.ResultCode !== undefined;
+    // A definitive response must identify the exact checkout being reconciled.
+    // Processing/error responses may omit these fields and remain non-terminal.
+    if (hasConclusiveQueryResult && query.CheckoutRequestID !== checkoutRequestId) {
+      return res.status(502).json({ error: 'Daraja STK Query response omitted the requested checkout identifier.' });
+    }
+    if (hasConclusiveQueryResult && intentRow.merchant_request_id &&
+        query.MerchantRequestID !== intentRow.merchant_request_id) {
+      return res.status(502).json({ error: 'Daraja STK Query response did not match the merchant request.' });
     }
 
     // Daraja can return 4999 (or 500.001.1001) while the customer/payment
