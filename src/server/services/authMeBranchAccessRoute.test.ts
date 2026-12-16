@@ -161,5 +161,5 @@ test('cashier cannot process a return for a sale in an unassigned branch', async
   });
   assert.equal(response.status, 404);
   const body = await response.json() as { error: string };
-  assert.equal(body.error, 'Sale not found.');
+  assert.equal(body.error, 'Original sale or line item not found.');
 });
