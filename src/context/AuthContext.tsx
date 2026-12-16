@@ -174,7 +174,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setSelectedTenantId(data.activeTenant.id);
         }
         if (data.branches?.length > 0) {
+          const branchStorageKey = data.activeTenant?.id
+            ? `hims:active-branch:${data.user.id}:${data.activeTenant.id}`
+            : null;
+          const savedBranchId = branchStorageKey && typeof window !== 'undefined'
+            ? window.sessionStorage.getItem(branchStorageKey)
+            : null;
+          const savedBranchIsValid = savedBranchId && data.branches.some((b: Branch) => b.id === savedBranchId);
           setActiveBranchId((prev) => {
+            if (savedBranchIsValid) return savedBranchId;
             const exists = data.branches.some((b: Branch) => b.id === prev);
             if (exists) return prev;
             return data.activeMembership?.defaultBranchId || data.branches[0].id;
@@ -358,6 +366,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await loadMe();
     }
   }, [authUser, loadMe]);
+
+  const updateActiveBranchId = (id: string) => {
+    setActiveBranchId(id);
+    if (typeof window !== 'undefined' && dbUser?.id && activeTenant?.id) {
+      window.sessionStorage.setItem(`hims:active-branch:${dbUser.id}:${activeTenant.id}`, id);
+    }
+  };
 
   const hasPermission = useCallback(
     (perm: string) => {
