@@ -115,11 +115,22 @@ export async function getRegisterPaymentBreakdowns(
   return map;
 }
 
-export async function reconcileNegativeShiftBalances(tenantId: string): Promise<void> {
+export async function reconcileNegativeShiftBalances(
+  tenantId: string,
+  branchIds?: string[]
+): Promise<void> {
+  // An empty branch allow-list must fail closed; callers without branch scope
+  // (such as owners and managers) retain tenant-wide reconciliation.
+  if (branchIds && branchIds.length === 0) return;
+
   const rows = await db
     .select()
     .from(cashierShifts)
-    .where(eq(cashierShifts.tenantId, tenantId));
+    .where(
+      branchIds
+        ? and(eq(cashierShifts.tenantId, tenantId), inArray(cashierShifts.branchId, branchIds))
+        : eq(cashierShifts.tenantId, tenantId)
+    );
 
   for (const row of rows) {
     const openingCents = Math.max(0, toCents(row.openingFloat));
@@ -136,7 +147,13 @@ export async function reconcileNegativeShiftBalances(tenantId: string): Promise<
       const [fresh] = await tx
         .select()
         .from(cashierShifts)
-        .where(and(eq(cashierShifts.id, row.id), eq(cashierShifts.tenantId, tenantId)));
+        .where(
+          and(
+            eq(cashierShifts.id, row.id),
+            eq(cashierShifts.tenantId, tenantId),
+            ...(branchIds ? [inArray(cashierShifts.branchId, branchIds)] : [])
+          )
+        );
       if (!fresh) return;
 
       const fOpening = Math.max(0, toCents(fresh.openingFloat));
