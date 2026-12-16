@@ -83,7 +83,7 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const hasActivePanel = Boolean(workspacePanel?.hasActivePanel);
   const setHostEl = workspacePanel?.setHostEl;
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);\n  const restoredPosDraftKey = useRef<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);\n  const restoredPosDraftKey = useRef<string | null>(null);\n  const [posDraftReadyKey, setPosDraftReadyKey] = useState<string | null>(null);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
