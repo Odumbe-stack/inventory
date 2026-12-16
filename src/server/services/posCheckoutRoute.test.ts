@@ -12,6 +12,11 @@ process.env.DATABASE_URL = databaseUrl;
 process.env.DATABASE_SSL = 'false';
 process.env.SUPABASE_URL = 'https://pos-checkout-test.supabase.co';
 process.env.SUPABASE_ANON_KEY = 'pos-checkout-test-anon-key';
+process.env.DARAJA_ENVIRONMENT = 'sandbox';
+process.env.DARAJA_CONSUMER_KEY = 'pos-test-consumer-key';
+process.env.DARAJA_CONSUMER_SECRET = 'pos-test-consumer-secret';
+process.env.DARAJA_PASSKEY = 'pos-test-passkey';
+process.env.DARAJA_CALLBACK_URL = 'https://pos-checkout-test.example/mpesa/callback';
 
 const tenantId = 'a7111111-7111-4111-8111-111111111111';
 const branchId = 'b7111111-7111-4111-8111-111111111111';
@@ -28,6 +33,7 @@ let server: Server;
 let baseUrl: string;
 let ownerDbId: number;
 let originalFetch: typeof globalThis.fetch;
+let darajaQueryResponse: Record<string, unknown> = { ResponseCode: '0', ResultCode: 0, ResultDesc: 'The service request is processed successfully.' };
 
 before(async () => {
   pool = new Pool({ connectionString: databaseUrl, ssl: false });
@@ -40,6 +46,12 @@ before(async () => {
         email: 'owner@pos-checkout.test',
         user_metadata: { full_name: 'POS Checkout Test Owner' },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.hostname === 'sandbox.safaricom.co.ke' && url.pathname === '/oauth/v1/generate') {
+      return new Response(JSON.stringify({ access_token: 'pos-test-daraja-token' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url.hostname === 'sandbox.safaricom.co.ke' && url.pathname === '/mpesa/stkpushquery/v1/query') {
+      return new Response(JSON.stringify(darajaQueryResponse), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return originalFetch(input, init);
   }) as typeof globalThis.fetch;
@@ -245,9 +257,14 @@ test('M-Pesa callback is authenticated and persisted once; confirmed checkout fi
   assert.equal(intent.rows[0].mpesa_receipt_number, 'QAB123TEST');
   assert.ok(intent.rows[0].callback_payload);
 
-  // STK Query is the separate trusted confirmation step. Set its persisted result
-  // in the isolated fixture to exercise the real guarded sale-finalization route.
-  await pool.query("UPDATE mpesa_payment_intents SET status = 'succeeded', result_code = 0 WHERE checkout_request_id = $1", [checkoutRequestId]);
+  // Exercise the real STK Query route with a mocked Daraja response. No external
+  // Safaricom request is made and the payment remains entirely synthetic.
+  const query = await queryMpesaIntent(checkoutRequestId, 0, 'The service request is processed successfully.');
+  assert.equal(query.status, 200);
+  const queryBody = await query.json() as { data: { status: string; resultCode: number; hasCallback: boolean } };
+  assert.equal(queryBody.data.status, 'succeeded');
+  assert.equal(Number(queryBody.data.resultCode), 0);
+  assert.equal(queryBody.data.hasCallback, true);
 
   const finalize = () => fetch(`${baseUrl}/mpesa/complete-sale`, {
     method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId }),
@@ -372,6 +389,20 @@ async function postMpesaCallback(checkoutId: string, token: string, payload: unk
   });
 }
 
+async function queryMpesaIntent(checkoutId: string, resultCode: number, resultDescription = 'Daraja test query result') {
+  darajaQueryResponse = {
+    ResponseCode: '0',
+    ResultCode: resultCode,
+    ResultDesc: resultDescription,
+    CheckoutRequestID: checkoutId,
+  };
+  return fetch(`${baseUrl}/mpesa/stk-query`, {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+}
+
 test('failed or cancelled M-Pesa callback cannot finalize a sale or change stock and drawer', async () => {
   const checkoutId = 'ws_CO_POS_FAILED_001';
   const token = randomBytes(32).toString('hex');
@@ -462,6 +493,84 @@ test('M-Pesa callback rejects malformed token and checkout request identifier', 
   assert.equal(missingId.status, 403);
 });
 
+
+test('Daraja 4999 stays pending and a later authenticated success callback can complete the sale', async () => {
+  const checkoutId = 'ws_CO_POS_4999_RETRY_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+
+  const processingCallback = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 4999));
+  assert.equal(processingCallback.status, 200);
+  let intent = await pool.query('SELECT status, result_code, callback_payload, mpesa_receipt_number FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].status, 'pending');
+  assert.equal(Number(intent.rows[0].result_code), 4999);
+  assert.equal(intent.rows[0].callback_payload, null);
+  assert.equal(intent.rows[0].mpesa_receipt_number, null);
+
+  const processingQuery = await queryMpesaIntent(checkoutId, 4999, 'The transaction is still under processing');
+  assert.equal(processingQuery.status, 200);
+  const processingBody = await processingQuery.json() as { data: { status: string; note: string } };
+  assert.equal(processingBody.data.status, 'pending');
+  assert.match(processingBody.data.note, /not confirmed/i);
+
+  const premature = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  assert.equal(premature.status, 409);
+
+  const successCallback = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 0, 75, 254712345678, 'QAB4999OK01'));
+  assert.equal(successCallback.status, 200);
+  intent = await pool.query('SELECT status, callback_payload, mpesa_receipt_number FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
+  assert.equal(intent.rows[0].status, 'callback_received');
+  assert.equal(intent.rows[0].mpesa_receipt_number, 'QAB4999OK01');
+  assert.ok(intent.rows[0].callback_payload);
+
+  const confirmedQuery = await queryMpesaIntent(checkoutId, 0, 'The service request is processed successfully.');
+  assert.equal(confirmedQuery.status, 200);
+  const confirmedBody = await confirmedQuery.json() as { data: { status: string; hasCallback: boolean } };
+  assert.equal(confirmedBody.data.status, 'succeeded');
+  assert.equal(confirmedBody.data.hasCallback, true);
+
+  const completed = await fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  assert.equal(completed.status, 201);
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  assert.equal(Number(beforeStock.rows[0].quantity) - Number(afterStock.rows[0].quantity), 1);
+});
+
+test('concurrent M-Pesa sale finalization creates one sale, payment and stock deduction', async () => {
+  const checkoutId = 'ws_CO_POS_CONCURRENT_FINALIZE_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+  const callback = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 0, 75, 254712345678, 'QABRACE0001'));
+  assert.equal(callback.status, 200);
+  const query = await queryMpesaIntent(checkoutId, 0, 'The service request is processed successfully.');
+  assert.equal(query.status, 200);
+
+  const beforeStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const beforeShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const finalize = () => fetch(`${baseUrl}/mpesa/complete-sale`, {
+    method: 'POST', headers: authHeaders, body: JSON.stringify({ checkoutRequestId: checkoutId }),
+  });
+  const responses = await Promise.all([finalize(), finalize()]);
+  assert.deepEqual(responses.map((response) => response.status).sort((a, b) => a - b), [200, 201]);
+  const bodies = await Promise.all(responses.map((response) => response.json() as Promise<{ data: { id: string } }>));
+  assert.equal(bodies[0].data.id, bodies[1].data.id);
+
+  const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
+  const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
+  const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2', [tenantId, 'mpesa:' + checkoutId]);
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QABRACE0001'");
+  const movements = await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1 AND source_type = 'sale' AND source_id = (SELECT id::text FROM sales WHERE tenant_id = $1 AND idempotency_key = $2)", [tenantId, 'mpesa:' + checkoutId]);
+  assert.equal(Number(beforeStock.rows[0].quantity) - Number(afterStock.rows[0].quantity), 1);
+  assert.equal(Number(afterShift.rows[0].cash_sales_total) - Number(beforeShift.rows[0].cash_sales_total), 25);
+  assert.equal(Number(afterShift.rows[0].expected_cash) - Number(beforeShift.rows[0].expected_cash), 25);
+  assert.equal(sales.rows[0].count, 1);
+  assert.equal(payments.rows[0].count, 1);
+  assert.equal(movements.rows[0].count, 1);
+});
 
 test('concurrent checkouts cannot sell the same final stock unit twice', async () => {
   const keys = ['pos-concurrent-stock-cashier-a-001', 'pos-concurrent-stock-cashier-b-001'];
