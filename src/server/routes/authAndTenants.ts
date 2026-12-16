@@ -148,23 +148,29 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
     const allowedBranchSet = new Set(allowedBranchIds);
     const visibleBranches = tenantBranches.filter((branch) => allowedBranchSet.has(branch.id));
 
-    await reconcileNegativeShiftBalances(activeTenant.id);
+    await reconcileNegativeShiftBalances(
+      activeTenant.id,
+      branchAccessAll ? undefined : allowedBranchIds
+    );
 
-    const openShiftRows = await db
-      .select({
-        shift: cashierShifts,
-        cashierEmail: users.email,
-        cashierName: users.fullName,
-      })
-      .from(cashierShifts)
-      .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-      .where(
-        and(
-          eq(cashierShifts.tenantId, activeTenant.id),
-          eq(cashierShifts.status, 'open')
-        )
-      )
-      .orderBy(desc(cashierShifts.openedAt));
+    const openShiftRows = allowedBranchIds.length
+      ? await db
+          .select({
+            shift: cashierShifts,
+            cashierEmail: users.email,
+            cashierName: users.fullName,
+          })
+          .from(cashierShifts)
+          .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
+          .where(
+            and(
+              eq(cashierShifts.tenantId, activeTenant.id),
+              eq(cashierShifts.status, 'open'),
+              inArray(cashierShifts.branchId, allowedBranchIds)
+            )
+          )
+          .orderBy(desc(cashierShifts.openedAt))
+      : [];
 
     const flatOpenRows = openShiftRows.map((r) => ({
       ...r.shift,
