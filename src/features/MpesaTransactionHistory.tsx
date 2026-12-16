@@ -35,6 +35,8 @@ export function MpesaTransactionHistory() {
   const [rows, setRows] = useState<PaymentIntentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  const [reconcileMessages, setReconcileMessages] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -48,6 +50,49 @@ export function MpesaTransactionHistory() {
       setLoading(false);
     }
   }, [apiFetch]);
+
+  const reconcile = useCallback(async (row: PaymentIntentRow) => {
+    if (!row.checkout_request_id || reconcilingId) return;
+    setReconcilingId(row.id);
+    setReconcileMessages(previous => ({ ...previous, [row.id]: 'Checking Safaricom…' }));
+    try {
+      const response = await apiFetch<{
+        data: {
+          status: string;
+          resultCode?: number | null;
+          resultDescription?: string;
+          mpesaReceiptNumber?: string | null;
+          hasCallback?: boolean;
+          note?: string;
+        };
+      }>('/mpesa/stk-query', {
+        method: 'POST',
+        body: JSON.stringify({ checkoutRequestId: row.checkout_request_id }),
+      });
+      const data = response.data;
+      const callbackState = data.hasCallback ? 'Callback received' : 'Callback not received';
+      const receiptState = data.mpesaReceiptNumber ? `Receipt ${data.mpesaReceiptNumber}` : 'No M-Pesa receipt stored';
+      const detail = data.status === 'succeeded' && !data.hasCallback
+        ? 'Safaricom query reports success, but authenticated callback evidence is still missing.'
+        : data.status === 'pending'
+          ? 'Safaricom still reports processing.'
+          : data.status === 'failed' || data.status === 'expired'
+            ? 'Safaricom reports this request did not complete.'
+            : 'Safaricom status checked.';
+      setReconcileMessages(previous => ({
+        ...previous,
+        [row.id]: `${detail} ${callbackState}. ${receiptState}. No sale was created and no stock was deducted.`,
+      }));
+      await load();
+    } catch (err) {
+      setReconcileMessages(previous => ({
+        ...previous,
+        [row.id]: (err as Error).message || 'Unable to query Safaricom. No sale was created.',
+      }));
+    } finally {
+      setReconcilingId(null);
+    }
+  }, [apiFetch, load, reconcilingId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -80,6 +125,7 @@ export function MpesaTransactionHistory() {
                 <th className="px-3 py-2 text-left font-semibold">Callback</th>
                 <th className="px-3 py-2 text-left font-semibold">Sale</th>
                 <th className="px-3 py-2 text-left font-semibold">Checkout request</th>
+                <th className="px-3 py-2 text-left font-semibold">Reconciliation</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -93,6 +139,28 @@ export function MpesaTransactionHistory() {
                   <td className="px-3 py-2 whitespace-nowrap">{row.has_callback ? 'Received' : 'Not received'}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{row.sale_id ? 'Created' : 'Not created'}</td>
                   <td className="px-3 py-2"><span className="font-mono text-[10px]">{row.checkout_request_id || 'Not assigned'}</span></td>
+                  <td className="px-3 py-2 min-w-56">
+                    {row.checkout_request_id && (
+                      row.status === 'pending' ||
+                      row.status === 'callback_received' ||
+                      (row.status === 'succeeded' && !row.has_callback) ||
+                      (row.status === 'failed' && row.result_code === 4999)
+                    ) ? (
+                      <button
+                        type="button"
+                        onClick={() => void reconcile(row)}
+                        disabled={reconcilingId !== null}
+                        className="rounded-md border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        {reconcilingId === row.id ? 'Checking…' : 'Check Safaricom'}
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-slate-500">{row.checkout_request_id ? 'No query needed' : 'Cannot query without checkout ID'}</span>
+                    )}
+                    {reconcileMessages[row.id] && (
+                      <p className="mt-1 max-w-xs text-[10px] text-slate-500" role="status">{reconcileMessages[row.id]}</p>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
