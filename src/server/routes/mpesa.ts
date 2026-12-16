@@ -663,8 +663,8 @@ mpesaRouter.put('/mpesa/business-config', requireAuth, requireTenantContext, req
     );
     await pool.query(
       `INSERT INTO audit_logs (tenant_id, actor_user_id, actor_email, action, entity_type, entity_id, summary)
-       VALUES ($1,$2,$3,'MPESA_BUSINESS_CONFIG_UPDATED','tenant',$1,$4)`,
-      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode, accountType, environment })]
+       VALUES ($1,$2,$3,'MPESA_BUSINESS_CONFIG_UPDATED','tenant',$5,$4)`,
+      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode, accountType, environment }), String(req.tenant!.id)]
     );
     return res.json({ data: saved.rows[0], message: 'Credentials encrypted and saved. Register the Safaricom C2B callback URLs before enabling payments.' });
   } catch (error) {
@@ -908,8 +908,8 @@ mpesaRouter.post('/mpesa/c2b/register', requireAuth, requireTenantContext, requi
     );
     await pool.query(
       `INSERT INTO audit_logs (tenant_id, actor_user_id, actor_email, action, entity_type, entity_id, summary)
-       VALUES ($1,$2,$3,'MPESA_C2B_CALLBACKS_REGISTERED','tenant',$1,$4)`,
-      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode: config.business_shortcode, environment: config.environment })]
+       VALUES ($1,$2,$3,'MPESA_C2B_CALLBACKS_REGISTERED','tenant',$5,$4)`,
+      [req.tenant!.id, req.dbUser!.id, req.dbUser!.email, JSON.stringify({ shortcode: config.business_shortcode, environment: config.environment }), String(req.tenant!.id)]
     );
     return res.json({ data: { status: 'registered', shortcode: config.business_shortcode, environment: config.environment }, message: 'Safaricom accepted the C2B callback registration.' });
   } catch (error) {
