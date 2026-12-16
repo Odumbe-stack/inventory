@@ -588,7 +588,7 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     if (!branch) return res.status(404).json({ error: 'Payment branch no longer exists.' });
 
     const completed = await db.transaction(async (tx) => {
-      const lockedResult = await tx.execute(sql`SELECT id, status, sale_id, result_code, callback_payload, checkout_payload, amount, phone_number, branch_id
+      const lockedResult = await tx.execute(sql`SELECT id, status, sale_id, result_code, callback_payload, checkout_payload, amount, phone_number, branch_id, checkout_request_id
         FROM mpesa_payment_intents
         WHERE checkout_request_id = ${checkoutRequestId} AND tenant_id = ${req.tenant!.id}
         FOR UPDATE`);
@@ -605,6 +605,19 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
         return { sale: { ...sale, items, payments: paymentRows }, alreadyCompleted: true };
       }
       if (locked.status !== 'succeeded' || Number(locked.result_code) !== 0) throw new Error('PAYMENT_NOT_CONFIRMED');
+      if (locked.checkout_request_id !== checkoutRequestId) throw new Error('PAYMENT_CALLBACK_MISMATCH');
+
+      // Revalidate the evidence from the locked row, not the earlier unlocked read.
+      const lockedCallback = locked.callback_payload?.Body?.stkCallback;
+      const callbackError = validateSuccessfulStkCallback(lockedCallback, {
+        amount: locked.amount,
+        phoneNumber: locked.phone_number,
+      });
+      if (callbackError) throw new Error('PAYMENT_CALLBACK_MISMATCH');
+      const lockedMetadata = lockedCallback.CallbackMetadata.Item as Array<{ Name?: string; Value?: unknown }>;
+      const lockedReceiptValue = lockedMetadata.find((item) => item?.Name === 'MpesaReceiptNumber')?.Value;
+      const lockedReceipt = typeof lockedReceiptValue === 'string' ? lockedReceiptValue.trim() : '';
+      if (!lockedReceipt || lockedReceipt !== receipt) throw new Error('PAYMENT_CALLBACK_MISMATCH');
 
       const sale = await executeSaleInTransaction(tx, {
         tenant: req.tenant!,
@@ -633,6 +646,7 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
   } catch (error) {
     const message = (error as Error)?.message || '';
     if (message === 'PAYMENT_NOT_CONFIRMED') return res.status(409).json({ error: 'Payment confirmation changed. No sale was created.' });
+    if (message === 'PAYMENT_CALLBACK_MISMATCH') return res.status(409).json({ error: 'Safaricom callback evidence changed or no longer matches this payment. No sale was created.' });
     const pgError = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
     if ((pgError.code === '23505' && pgError.constraint === 'payments_mpesa_provider_reference_unique_idx') ||
         (pgError.cause?.code === '23505' && pgError.cause?.constraint === 'payments_mpesa_provider_reference_unique_idx')) {
