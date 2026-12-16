@@ -14,7 +14,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
-import { ALL_PERMISSIONS, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
+import { ALL_PERMISSIONS, isRoleKey, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
 import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
 import {
   enrichShiftsWithCarryover,
@@ -201,9 +201,9 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       activeMembership.permissions
     );
 
-    if (activeMembership.role === 'owner' && previewRole && previewRole in ROLE_PERMISSIONS) {
+    if (activeMembership.role === 'owner' && isRoleKey(previewRole)) {
       effectiveRole = previewRole;
-      permissions = ROLE_PERMISSIONS[previewRole as RoleKey];
+      permissions = ROLE_PERMISSIONS[previewRole];
     }
 
     res.json({
@@ -576,7 +576,7 @@ authAndTenantsRouter.post(
       const authAdmin = createClient(supabaseUrl, serviceRoleKey, {
         auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
       });
-      if (!(role in ROLE_PERMISSIONS)) {
+      if (!isRoleKey(role)) {
         return res.status(400).json({ error: 'Invalid role specified.' });
       }
       if (role === 'owner' && req.effectiveRole !== 'owner') {
@@ -650,7 +650,7 @@ authAndTenantsRouter.post(
       const basePerms =
         requestedPerms !== null
           ? Array.from(new Set(requestedPerms))
-          : [...ROLE_PERMISSIONS[role as RoleKey]];
+          : [...ROLE_PERMISSIONS[role]];
       let rolePerms =
         authorizeSaleEdit === true && !basePerms.includes('sales:edit')
           ? [...basePerms, 'sales:edit']
@@ -762,7 +762,11 @@ authAndTenantsRouter.patch(
         }
       }
 
-      const nextRole = role && role in ROLE_PERMISSIONS ? role : existing.role;
+      const nextRole: RoleKey = isRoleKey(role)
+        ? role
+        : isRoleKey(existing.role)
+          ? existing.role
+          : 'cashier';
       if ((existing.role === 'owner' || nextRole === 'owner') && req.effectiveRole !== 'owner') {
         return res.status(403).json({
           error: 'Only the business owner can modify owner accounts or assign the Owner role.',
@@ -818,7 +822,7 @@ authAndTenantsRouter.patch(
         existing.role === 'owner' || (existing.permissions || []).includes('sales:edit');
       const existingHadRegisterManage =
         existing.role === 'owner' ||
-        ROLE_PERMISSIONS[existing.role as RoleKey]?.includes('shifts:manage') ||
+        (isRoleKey(existing.role) && ROLE_PERMISSIONS[existing.role].includes('shifts:manage')) ||
         (existing.permissions || []).includes('shifts:manage');
 
       let nextPerms: string[];
@@ -832,7 +836,7 @@ authAndTenantsRouter.patch(
           sanitizedRequestedPerms ||
           (existing.permissions && existing.permissions.length > 0
             ? existing.permissions
-            : ROLE_PERMISSIONS[nextRole as RoleKey]);
+            : ROLE_PERMISSIONS[nextRole]);
         if (authorizeSaleEdit || nextRole === 'owner') {
           nextPerms = Array.from(new Set([...seedPerms, 'sales:edit']));
         } else {
@@ -850,7 +854,7 @@ authAndTenantsRouter.patch(
             ? Array.from(new Set([...sanitizedRequestedPerms, 'sales:edit']))
             : sanitizedRequestedPerms;
       } else if (role && role !== existing.role) {
-        const baseRolePerms = [...ROLE_PERMISSIONS[nextRole as RoleKey]];
+        const baseRolePerms = [...ROLE_PERMISSIONS[nextRole]];
         if (existingHadSalesEdit && req.effectiveRole === 'owner' && !baseRolePerms.includes('sales:edit')) {
           baseRolePerms.push('sales:edit');
         }
@@ -863,7 +867,7 @@ authAndTenantsRouter.patch(
       }
 
       if (typeof authorizeRegisterManage === 'boolean') {
-        if (authorizeRegisterManage || nextRole === 'owner' || ROLE_PERMISSIONS[nextRole as RoleKey]?.includes('shifts:manage')) {
+        if (authorizeRegisterManage || nextRole === 'owner' || ROLE_PERMISSIONS[nextRole].includes('shifts:manage')) {
           nextPerms = Array.from(new Set([...nextPerms, 'shifts:manage']));
         } else {
           nextPerms = nextPerms.filter((p) => p !== 'shifts:manage');
@@ -975,7 +979,7 @@ authAndTenantsRouter.patch(
           salesEditAuthorized: updated.role === 'owner' || updated.permissions.includes('sales:edit'),
           registerManageAuthorized:
             updated.role === 'owner' ||
-            ROLE_PERMISSIONS[updated.role as RoleKey]?.includes('shifts:manage') ||
+            (isRoleKey(updated.role) && ROLE_PERMISSIONS[updated.role].includes('shifts:manage')) ||
             updated.permissions.includes('shifts:manage'),
         },
       });
