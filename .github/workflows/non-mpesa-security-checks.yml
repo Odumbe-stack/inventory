@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - 'src/server/routes/authAndTenants.ts'
+      - 'src/server/middleware.ts'
+      - 'src/server/rbac.ts'
+      - 'src/server/services/rbac.test.ts'
       - 'src/server/routes/posAndSales.ts'
       - 'src/server/services/shiftCarryover.ts'
       - 'src/server/services/authMeBranchAccessRoute.test.ts'
