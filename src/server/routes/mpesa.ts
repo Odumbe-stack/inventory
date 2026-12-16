@@ -7,6 +7,7 @@ import { isWholeMilli, multiplyQtyByFactor, toMilli } from '../decimal.ts';
 import { executeSaleInTransaction } from '../services/saleExecution.ts';
 import { validatePaybillChangeCoverage, validatePaybillPaymentLine } from '../services/mpesaAllocation.ts';
 import { isDarajaPendingResult } from '../services/mpesaStatus.ts';
+import { validateSuccessfulStkCallback } from '../services/mpesaCallbackValidation.ts';
 import { AuthRequest, canAccessBranch, requireAuth, requireTenantContext, requirePermission } from '../middleware.ts';
 
 export const mpesaRouter = Router();
@@ -225,18 +226,23 @@ mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePe
   }
 });
 
-// Safaricom callback: authenticate and record the callback for guarded reconciliation.
+// Safaricom callback: authenticate, validate the payment metadata against the
+// original intent, then record it for guarded reconciliation.
 mpesaRouter.post('/mpesa/callback', async (req, res) => {
   try {
     const callback = req.body?.Body?.stkCallback;
     const checkoutId = callback?.CheckoutRequestID;
     const suppliedToken = typeof req.query.token === 'string' ? req.query.token : '';
-    if (typeof checkoutId !== 'string' || !/^[a-f0-9]{64}$/i.test(suppliedToken)) {
-      return res.status(403).json({ ResultCode: 1, ResultDesc: 'Invalid callback authentication.' });
+    if (!callback || typeof checkoutId !== 'string' || !checkoutId.trim() ||
+        !/^[a-f0-9]{64}$/i.test(suppliedToken) ||
+        !Number.isInteger(Number(callback.ResultCode)) ||
+        typeof callback.ResultDesc !== 'string') {
+      return res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid Safaricom callback payload.' });
     }
+
     const suppliedHash = createHash('sha256').update(suppliedToken).digest();
     const tokenResult = await pool.query(
-      'SELECT id, checkout_request_id, callback_token_hash FROM mpesa_payment_intents WHERE callback_token_hash = $1 LIMIT 1',
+      'SELECT id, checkout_request_id, merchant_request_id, amount, phone_number, callback_token_hash FROM mpesa_payment_intents WHERE callback_token_hash = $1 LIMIT 1',
       [suppliedHash.toString('hex')]
     );
     const callbackIntent = tokenResult.rows[0];
@@ -246,12 +252,28 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
         expectedBuffer.length !== suppliedHash.length || !timingSafeEqual(expectedBuffer, suppliedHash)) {
       return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback authentication failed.' });
     }
+
+    if (callbackIntent.merchant_request_id &&
+        callback.MerchantRequestID !== callbackIntent.merchant_request_id) {
+      return res.status(403).json({ ResultCode: 1, ResultDesc: 'Callback merchant request does not match the payment request.' });
+    }
+
     const resultCode = Number(callback.ResultCode);
-    const items = callback.CallbackMetadata?.Item || [];
-    const getItem = (name: string) => items.find((item: { Name?: string }) => item.Name === name)?.Value;
+    const items = Array.isArray(callback.CallbackMetadata?.Item) ? callback.CallbackMetadata.Item : [];
+    const getItem = (name: string) => items.find((item: { Name?: string }) => item?.Name === name)?.Value;
+    if (resultCode === 0) {
+      const validationError = validateSuccessfulStkCallback(callback, {
+        amount: callbackIntent.amount,
+        phoneNumber: callbackIntent.phone_number,
+      });
+      if (validationError) {
+        return res.status(400).json({ ResultCode: 1, ResultDesc: validationError });
+      }
+    }
+
     const receipt = getItem('MpesaReceiptNumber');
     const transactionDate = getItem('TransactionDate');
-    await pool.query(
+    const updated = await pool.query(
       `UPDATE mpesa_payment_intents
        SET checkout_request_id = COALESCE(checkout_request_id, $1),
            result_code = $2, result_description = $3,
@@ -271,9 +293,20 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
          AND (
            status IN ('pending','callback_received','succeeded')
            OR (status = 'failed' AND result_code = 4999)
-         )`,
-      [checkoutId, Number.isFinite(resultCode) ? resultCode : -1, String(callback.ResultDesc || ''), receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body, callbackIntent.id]
+         )
+       RETURNING id`,
+      [checkoutId, resultCode, callback.ResultDesc, receipt ? String(receipt) : null, transactionDate ? String(transactionDate) : null, req.body, callbackIntent.id]
     );
+    // A duplicate delivery is acknowledged without changing the first accepted callback.
+    if (!updated.rowCount) {
+      const existing = await pool.query(
+        'SELECT id FROM mpesa_payment_intents WHERE id = $1 AND checkout_request_id = $2 AND callback_payload IS NOT NULL LIMIT 1',
+        [callbackIntent.id, checkoutId]
+      );
+      if (!existing.rowCount) {
+        return res.status(409).json({ ResultCode: 1, ResultDesc: 'Payment intent is no longer eligible for callback reconciliation.' });
+      }
+    }
     return res.status(200).json({ ResultCode: 0, ResultDesc: 'Acknowledged' });
   } catch (error) {
     console.error('[M-Pesa] Callback persistence failed:', error);
