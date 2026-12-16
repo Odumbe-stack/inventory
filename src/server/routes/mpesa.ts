@@ -607,6 +607,33 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
       if (locked.status !== 'succeeded' || Number(locked.result_code) !== 0) throw new Error('PAYMENT_NOT_CONFIRMED');
       if (locked.checkout_request_id !== checkoutRequestId) throw new Error('PAYMENT_CALLBACK_MISMATCH');
 
+      // Use the checkout snapshot protected by the same row lock as the payment
+      // evidence. The earlier read is only for preflight checks and must not drive
+      // sale creation if the saved checkout changed before this transaction.
+      const lockedCheckout = locked.checkout_payload;
+      if (!lockedCheckout || !Array.isArray(lockedCheckout.items) || lockedCheckout.items.length === 0 ||
+          !Array.isArray(lockedCheckout.payments) || lockedCheckout.payments.length === 0 ||
+          lockedCheckout.branchId !== locked.branch_id) {
+        throw new Error('PAYMENT_CHECKOUT_MISMATCH');
+      }
+      const lockedMpesaLines = lockedCheckout.payments.filter((payment: any) => payment?.method === 'mpesa');
+      if (lockedMpesaLines.length !== 1 ||
+          Math.round(Number(lockedMpesaLines[0].amount) * 100) !== Math.round(Number(locked.amount) * 100)) {
+        throw new Error('PAYMENT_CHECKOUT_MISMATCH');
+      }
+      const lockedHasDiscount = Number(lockedCheckout.invoiceDiscount || 0) > 0 ||
+        lockedCheckout.items.some((item: any) => Number(item?.discount || 0) > 0);
+      if (lockedHasDiscount && !req.permissions!.includes('pos:discount')) {
+        throw new Error('PAYMENT_DISCOUNT_PERMISSION');
+      }
+      if (lockedCheckout.payments.some((payment: any) => payment.method === 'credit') &&
+          !req.permissions!.includes('customers:credit')) {
+        throw new Error('PAYMENT_CREDIT_PERMISSION');
+      }
+      const [lockedBranch] = await tx.select().from(branches)
+        .where(and(eq(branches.id, locked.branch_id), eq(branches.tenantId, req.tenant!.id)));
+      if (!lockedBranch) throw new Error('PAYMENT_BRANCH_NOT_FOUND');
+
       // Revalidate the evidence from the locked row, not the earlier unlocked read.
       const lockedCallback = locked.callback_payload?.Body?.stkCallback;
       const callbackError = validateSuccessfulStkCallback(lockedCallback, {
@@ -621,17 +648,17 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
 
       const sale = await executeSaleInTransaction(tx, {
         tenant: req.tenant!,
-        branch,
+        branch: lockedBranch,
         actorUser: req.dbUser!,
         permissions: req.permissions!,
         correlationId: req.correlationId,
-        customerId: checkout.customerId || null,
-        items: checkout.items,
-        payments: checkout.payments.map((p: any) => p.method === 'mpesa'
-          ? { ...p, providerReference: receipt }
+        customerId: lockedCheckout.customerId || null,
+        items: lockedCheckout.items,
+        payments: lockedCheckout.payments.map((p: any) => p.method === 'mpesa'
+          ? { ...p, providerReference: lockedReceipt }
           : p),
-        invoiceDiscount: checkout.invoiceDiscount || '0.00',
-        notes: req.body?.notes !== undefined ? (typeof req.body.notes === 'string' ? req.body.notes.trim() || null : null) : checkout.notes || null,
+        invoiceDiscount: lockedCheckout.invoiceDiscount || '0.00',
+        notes: req.body?.notes !== undefined ? (typeof req.body.notes === 'string' ? req.body.notes.trim() || null : null) : lockedCheckout.notes || null,
         idempotencyKey: 'mpesa:' + checkoutRequestId,
       });
 
@@ -647,6 +674,10 @@ mpesaRouter.post('/mpesa/complete-sale', requireAuth, requireTenantContext, requ
     const message = (error as Error)?.message || '';
     if (message === 'PAYMENT_NOT_CONFIRMED') return res.status(409).json({ error: 'Payment confirmation changed. No sale was created.' });
     if (message === 'PAYMENT_CALLBACK_MISMATCH') return res.status(409).json({ error: 'Safaricom callback evidence changed or no longer matches this payment. No sale was created.' });
+    if (message === 'PAYMENT_CHECKOUT_MISMATCH') return res.status(409).json({ error: 'The saved checkout no longer matches this payment request. No sale was created.' });
+    if (message === 'PAYMENT_DISCOUNT_PERMISSION') return res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
+    if (message === 'PAYMENT_CREDIT_PERMISSION') return res.status(403).json({ error: 'Your role does not have permission to authorize credit sales.' });
+    if (message === 'PAYMENT_BRANCH_NOT_FOUND') return res.status(404).json({ error: 'Payment branch no longer exists.' });
     const pgError = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
     if ((pgError.code === '23505' && pgError.constraint === 'payments_mpesa_provider_reference_unique_idx') ||
         (pgError.cause?.code === '23505' && pgError.cause?.constraint === 'payments_mpesa_provider_reference_unique_idx')) {
