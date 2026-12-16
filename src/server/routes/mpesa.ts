@@ -254,9 +254,12 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     await pool.query(
       `UPDATE mpesa_payment_intents
        SET checkout_request_id = COALESCE(checkout_request_id, $1),
-           result_code = $2, result_description = $3, mpesa_receipt_number = $4,
-           transaction_date = $5, callback_payload = $6,
+           result_code = $2, result_description = $3,
+           mpesa_receipt_number = CASE WHEN $2 = 4999 THEN NULL ELSE $4 END,
+           transaction_date = CASE WHEN $2 = 4999 THEN NULL ELSE $5 END,
+           callback_payload = CASE WHEN $2 = 4999 THEN NULL ELSE $6 END,
            status = CASE
+             WHEN $2 = 4999 THEN 'pending'
              WHEN $2 = 0 AND status = 'succeeded' THEN 'succeeded'
              WHEN $2 = 0 THEN 'callback_received'
              ELSE 'failed'
