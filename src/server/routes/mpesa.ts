@@ -80,14 +80,52 @@ async function readDarajaJson<T>(response: Response, operation: string): Promise
   }
 }
 
+const darajaTokenCache = new Map<string, { token: string; expiresAt: number }>();
+const darajaTokenRequests = new Map<string, Promise<string>>();
+
+async function getDarajaAccessToken(base: string, key: string, secret: string, operation = 'OAuth') {
+  // Reuse Safaricom's short-lived OAuth token instead of requesting a new one
+  // for every STK status poll. Cache keys are one-way hashes; credentials are
+  // never retained as map keys or logged.
+  const cacheKey = createHash('sha256').update(base + '\\0' + key + '\\0' + secret).digest('hex');
+  const cached = darajaTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 30_000) return cached.token;
+
+  const inFlight = darajaTokenRequests.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const request = (async () => {
+    const credentials = Buffer.from(key + ':' + secret).toString('base64');
+    const response = await fetch(base + '/oauth/v1/generate?grant_type=client_credentials', {
+      headers: { Authorization: 'Basic ' + credentials },
+    });
+    const data = await readDarajaJson<{ access_token?: string; expires_in?: string | number; errorMessage?: string }>(response, operation);
+    if (!response.ok || !data.access_token) {
+      throw new DarajaResponseError(
+        data.errorMessage || `Daraja ${operation} request failed (HTTP ${response.status}).`,
+        response.status,
+        response.headers.get('content-type') || 'unknown',
+        operation,
+      );
+    }
+    const lifetimeSeconds = Number(data.expires_in) || 3600;
+    darajaTokenCache.set(cacheKey, {
+      token: data.access_token,
+      expiresAt: Date.now() + Math.max(60, lifetimeSeconds - 60) * 1000,
+    });
+    return data.access_token;
+  })();
+
+  darajaTokenRequests.set(cacheKey, request);
+  try {
+    return await request;
+  } finally {
+    darajaTokenRequests.delete(cacheKey);
+  }
+}
+
 async function getAccessToken(cfg: ReturnType<typeof darajaConfig>) {
-  const credentials = Buffer.from(cfg.key + ':' + cfg.secret).toString('base64');
-  const response = await fetch(cfg.base + '/oauth/v1/generate?grant_type=client_credentials', {
-    headers: { Authorization: 'Basic ' + credentials },
-  });
-  const data = await readDarajaJson<{ access_token?: string; errorMessage?: string }>(response, 'OAuth');
-  if (!response.ok || !data.access_token) throw new Error(data.errorMessage || 'Daraja OAuth request failed.');
-  return data.access_token;
+  return getDarajaAccessToken(cfg.base, cfg.key, cfg.secret);
 }
 
 mpesaRouter.post('/mpesa/stk-push', requireAuth, requireTenantContext, requirePermission('pos:sell'), async (req: AuthRequest, res) => {
@@ -741,12 +779,7 @@ function tenantDarajaBase(environment: string): string {
 async function tenantDarajaToken(config: { consumer_key_encrypted: string; consumer_secret_encrypted: string; environment: string }) {
   const key = decryptMpesaSecret(config.consumer_key_encrypted);
   const secret = decryptMpesaSecret(config.consumer_secret_encrypted);
-  const response = await fetch(tenantDarajaBase(config.environment) + '/oauth/v1/generate?grant_type=client_credentials', {
-    headers: { Authorization: 'Basic ' + Buffer.from(key + ':' + secret).toString('base64') },
-  });
-  const data = await readDarajaJson<{ access_token?: string; errorMessage?: string }>(response, 'tenant OAuth');
-  if (!response.ok || !data.access_token) throw new Error(data.errorMessage || 'Unable to authenticate this business with Daraja.');
-  return data.access_token;
+  return getDarajaAccessToken(tenantDarajaBase(config.environment), key, secret, 'tenant OAuth');
 }
 
 // Read recent STK payment attempts for the authenticated tenant. This is
