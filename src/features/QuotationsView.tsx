@@ -136,6 +136,13 @@ export function QuotationsView() {
     if (!quotationDraftKey || loading || products.length === 0 || quotationDraftRestored.current === quotationDraftKey) return;
     quotationDraftRestored.current = quotationDraftKey;
     try {
+      setEditorOpen(false);
+      setEditingQuote(null);
+      setCustomerId('');
+      setValidUntil(defaultValidUntilDate());
+      setInvoiceDiscount('0.00');
+      setNotes('');
+      setLines([]);
       const raw = window.sessionStorage.getItem(quotationDraftKey);
       if (!raw) { setQuotationDraftReadyKey(quotationDraftKey); return; }
       const saved = JSON.parse(raw) as {
@@ -152,6 +159,7 @@ export function QuotationsView() {
         }] : [];
       });
       if (restoredLines.length > 0 || saved.customerId || saved.notes || saved.editingQuoteId) {
+        setEditingQuote(saved.editingQuoteId ? quotations.find((quote) => quote.id === saved.editingQuoteId) || null : null);
         setCustomerId(saved.customerId || '');
         setValidUntil(saved.validUntil || defaultValidUntilDate());
         setInvoiceDiscount(saved.invoiceDiscount || '0.00');
@@ -165,7 +173,7 @@ export function QuotationsView() {
       window.sessionStorage.removeItem(quotationDraftKey);
       setQuotationDraftReadyKey(quotationDraftKey);
     }
-  }, [quotationDraftKey, loading, products, showToast]);
+  }, [quotationDraftKey, loading, products, quotations, showToast]);
 
   useEffect(() => {
     if (!quotationDraftKey || quotationDraftReadyKey !== quotationDraftKey || !editorOpen) return;
