@@ -562,7 +562,7 @@ test('concurrent M-Pesa sale finalization creates one sale, payment and stock de
   const afterStock = await pool.query('SELECT quantity FROM inventory_balances WHERE tenant_id = $1 AND product_id = $2', [tenantId, productId]);
   const afterShift = await pool.query('SELECT cash_sales_total, expected_cash FROM cashier_shifts WHERE id = $1', [shiftId]);
   const sales = await pool.query('SELECT COUNT(*)::int AS count FROM sales WHERE tenant_id = $1 AND idempotency_key = $2', [tenantId, 'mpesa:' + checkoutId]);
-  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QABRACE0001'");
+  const payments = await pool.query("SELECT COUNT(*)::int AS count FROM payments WHERE tenant_id = $1 AND method = 'mpesa' AND provider_reference = 'QABRACE0001'", [tenantId]);
   const movements = await pool.query("SELECT COUNT(*)::int AS count FROM stock_movements WHERE tenant_id = $1 AND source_type = 'sale' AND source_id = (SELECT id::text FROM sales WHERE tenant_id = $1 AND idempotency_key = $2)", [tenantId, 'mpesa:' + checkoutId]);
   assert.equal(Number(beforeStock.rows[0].quantity) - Number(afterStock.rows[0].quantity), 1);
   assert.equal(Number(afterShift.rows[0].cash_sales_total) - Number(beforeShift.rows[0].cash_sales_total), 25);
