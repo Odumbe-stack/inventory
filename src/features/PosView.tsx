@@ -163,6 +163,71 @@ export function PosView({ onNavigate }: { onNavigate: (k: NavSectionKey) => void
   const [calcOpen, setCalcOpen] = useState(false);
   const [completedSale, setCompletedSale] = useState<Sale | null>(null);
 
+  // Restore the unsent POS cart for this user, business and branch after refresh.
+  // Payment inputs, M-Pesa sessions, checkout dialogs and idempotency keys are never restored.
+  useEffect(() => {
+    if (!activePosDraftKey || loading || products.length === 0 || restoredPosDraftKey.current === activePosDraftKey) return;
+    restoredPosDraftKey.current = activePosDraftKey;
+    try {
+      const raw = window.sessionStorage.getItem(activePosDraftKey);
+      if (!raw) {
+        setCart([]);
+        setSelectedCustomerId('');
+        setInvoiceDiscount('0.00');
+        setNotes('');
+        setPosDraftReadyKey(activePosDraftKey);
+        return;
+      }
+      const saved = JSON.parse(raw) as {
+        items?: Array<{ productId: string; unitId: string; quantity: string; discount: string; customPrice?: string; saveMissingPrice?: boolean }>;
+        customerId?: string; invoiceDiscount?: string; notes?: string;
+        search?: string; selectedCategory?: string; selectedUnitCode?: string;
+      };
+      const productById = new Map(products.map((product) => [product.id, product]));
+      const restored: PosCartLine[] = (saved.items || []).flatMap((item) => {
+        const product = productById.get(item.productId);
+        return product ? [{
+          lineId: crypto.randomUUID(), product, unitId: item.unitId,
+          quantity: item.quantity, discount: item.discount,
+          customPrice: item.customPrice || '', saveMissingPrice: item.saveMissingPrice ?? false,
+        }] : [];
+      });
+      setCart(restored);
+      setSelectedCustomerId(saved.customerId || '');
+      setInvoiceDiscount(saved.invoiceDiscount || '0.00');
+      setNotes(saved.notes || '');
+      setSearch(saved.search || '');
+      setSelectedCategory(saved.selectedCategory || '');
+      setSelectedUnitCode(saved.selectedUnitCode || '');
+      if (restored.length > 0) showToast(`Restored your unsent POS cart (${restored.length} item types).`);
+      setPosDraftReadyKey(activePosDraftKey);
+    } catch {
+      window.sessionStorage.removeItem(activePosDraftKey);
+      setPosDraftReadyKey(activePosDraftKey);
+    }
+  }, [activePosDraftKey, loading, products, showToast]);
+
+  useEffect(() => {
+    if (!activePosDraftKey || posDraftReadyKey !== activePosDraftKey || restoredPosDraftKey.current !== activePosDraftKey) return;
+    try {
+      if (cart.length === 0) {
+        window.sessionStorage.removeItem(activePosDraftKey);
+        return;
+      }
+      window.sessionStorage.setItem(activePosDraftKey, JSON.stringify({
+        items: cart.map((line) => ({
+          productId: line.product.id, unitId: line.unitId, quantity: line.quantity,
+          discount: line.discount, customPrice: line.customPrice,
+          saveMissingPrice: line.saveMissingPrice,
+        })),
+        customerId: selectedCustomerId, invoiceDiscount, notes,
+        search, selectedCategory, selectedUnitCode,
+      }));
+    } catch {
+      // Keep POS usable if browser storage is unavailable or full.
+    }
+  }, [activePosDraftKey, posDraftReadyKey, cart, selectedCustomerId, invoiceDiscount, notes, search, selectedCategory, selectedUnitCode]);
+
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 15000);
     return () => clearInterval(timer);
