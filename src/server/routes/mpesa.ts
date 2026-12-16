@@ -235,7 +235,8 @@ mpesaRouter.post('/mpesa/callback', async (req, res) => {
     const suppliedToken = typeof req.query.token === 'string' ? req.query.token : '';
     if (!callback || typeof checkoutId !== 'string' || !checkoutId.trim() ||
         !/^[a-f0-9]{64}$/i.test(suppliedToken) ||
-        !Number.isInteger(Number(callback.ResultCode)) ||
+        !((typeof callback.ResultCode === 'number' && Number.isInteger(callback.ResultCode)) ||
+          (typeof callback.ResultCode === 'string' && /^\\d+$/.test(callback.ResultCode))) ||
         typeof callback.ResultDesc !== 'string') {
       return res.status(400).json({ ResultCode: 1, ResultDesc: 'Invalid Safaricom callback payload.' });
     }
