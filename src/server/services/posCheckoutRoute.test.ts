@@ -34,6 +34,7 @@ let baseUrl: string;
 let ownerDbId: number;
 let originalFetch: typeof globalThis.fetch;
 let darajaQueryResponse: Record<string, unknown> = { ResponseCode: '0', ResultCode: 0, ResultDesc: 'The service request is processed successfully.' };
+let darajaQueryHttpStatus = 200;
 
 before(async () => {
   pool = new Pool({ connectionString: databaseUrl, ssl: false });
@@ -51,7 +52,7 @@ before(async () => {
       return new Response(JSON.stringify({ access_token: 'pos-test-daraja-token' }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (url.hostname === 'sandbox.safaricom.co.ke' && url.pathname === '/mpesa/stkpushquery/v1/query') {
-      return new Response(JSON.stringify(darajaQueryResponse), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify(darajaQueryResponse), { status: darajaQueryHttpStatus, headers: { 'content-type': 'application/json' } });
     }
     return originalFetch(input, init);
   }) as typeof globalThis.fetch;
@@ -389,12 +390,20 @@ async function postMpesaCallback(checkoutId: string, token: string, payload: unk
   });
 }
 
-async function queryMpesaIntent(checkoutId: string, resultCode: number, resultDescription = 'Daraja test query result') {
+async function queryMpesaIntent(
+  checkoutId: string,
+  resultCode: number,
+  resultDescription = 'Daraja test query result',
+  responseOverrides: Record<string, unknown> = {},
+  httpStatus = 200,
+) {
+  darajaQueryHttpStatus = httpStatus;
   darajaQueryResponse = {
     ResponseCode: '0',
     ResultCode: resultCode,
     ResultDesc: resultDescription,
     CheckoutRequestID: checkoutId,
+    ...responseOverrides,
   };
   return fetch(`${baseUrl}/mpesa/stk-query`, {
     method: 'POST',
@@ -440,11 +449,69 @@ test('a later conflicting failure callback cannot overwrite the first successful
   assert.equal(success.status, 200);
   const conflictingFailure = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 1032));
   assert.equal(conflictingFailure.status, 200);
+  const delayedProcessing = await postMpesaCallback(checkoutId, token, mpesaCallback(checkoutId, 4999));
+  assert.equal(delayedProcessing.status, 200);
 
   const intent = await pool.query('SELECT status, result_code, mpesa_receipt_number FROM mpesa_payment_intents WHERE checkout_request_id = $1', [checkoutId]);
   assert.equal(intent.rows[0].status, 'callback_received');
   assert.equal(Number(intent.rows[0].result_code), 0);
   assert.equal(intent.rows[0].mpesa_receipt_number, 'QABORDER01');
+});
+
+test('HTTP 500.001.1001 processing response remains pending', async () => {
+  const checkoutId = 'ws_CO_POS_HTTP_PROCESSING_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+
+  const query = await queryMpesaIntent(
+    checkoutId,
+    0,
+    'Daraja processing response',
+    {
+      ResponseCode: undefined,
+      ResultCode: undefined,
+      ResultDesc: undefined,
+      errorCode: '500.001.1001',
+      errorMessage: 'The request is being processed',
+    },
+    400,
+  );
+  assert.equal(query.status, 200);
+  const body = await query.json() as { data: { status: string; note: string } };
+  assert.equal(body.data.status, 'pending');
+  assert.match(body.data.note, /not confirmed/i);
+
+  const intent = await pool.query(
+    'SELECT status, result_code, callback_payload, sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1',
+    [checkoutId],
+  );
+  assert.equal(intent.rows[0].status, 'pending');
+  assert.equal(intent.rows[0].result_code, null);
+  assert.equal(intent.rows[0].callback_payload, null);
+  assert.equal(intent.rows[0].sale_id, null);
+});
+
+test('STK Query rejects a response for a different CheckoutRequestID', async () => {
+  const checkoutId = 'ws_CO_POS_QUERY_ID_MISMATCH_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+
+  const query = await queryMpesaIntent(
+    checkoutId,
+    0,
+    'The service request is processed successfully.',
+    { CheckoutRequestID: 'ws_CO_POS_DIFFERENT_CHECKOUT_001' },
+  );
+  assert.equal(query.status, 502);
+
+  const intent = await pool.query(
+    'SELECT status, result_code, callback_payload, sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1',
+    [checkoutId],
+  );
+  assert.equal(intent.rows[0].status, 'pending');
+  assert.equal(intent.rows[0].result_code, null);
+  assert.equal(intent.rows[0].callback_payload, null);
+  assert.equal(intent.rows[0].sale_id, null);
 });
 
 test('successful STK Query without an authenticated callback cannot finalize a sale', async () => {
