@@ -514,6 +514,29 @@ test('STK Query rejects a response for a different CheckoutRequestID', async () 
   assert.equal(intent.rows[0].sale_id, null);
 });
 
+test('STK Query rejects a conclusive response that omits CheckoutRequestID', async () => {
+  const checkoutId = 'ws_CO_POS_QUERY_MISSING_ID_001';
+  const token = randomBytes(32).toString('hex');
+  await createMpesaIntent(checkoutId, token);
+
+  const query = await queryMpesaIntent(
+    checkoutId,
+    0,
+    'The service request is processed successfully.',
+    { CheckoutRequestID: undefined },
+  );
+  assert.equal(query.status, 502);
+
+  const intent = await pool.query(
+    'SELECT status, result_code, callback_payload, sale_id FROM mpesa_payment_intents WHERE checkout_request_id = $1',
+    [checkoutId],
+  );
+  assert.equal(intent.rows[0].status, 'pending');
+  assert.equal(intent.rows[0].result_code, null);
+  assert.equal(intent.rows[0].callback_payload, null);
+  assert.equal(intent.rows[0].sale_id, null);
+});
+
 test('successful STK Query without an authenticated callback cannot finalize a sale', async () => {
   const checkoutId = 'ws_CO_POS_QUERY_WITHOUT_CALLBACK_001';
   const token = randomBytes(32).toString('hex');
