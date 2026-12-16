@@ -34,6 +34,13 @@ export const ALL_PERMISSIONS = [
 
 export type PermissionKey = (typeof ALL_PERMISSIONS)[number];
 
+export function isRoleKey(role: unknown): role is RoleKey {
+  return (
+    typeof role === 'string' &&
+    Object.prototype.hasOwnProperty.call(ROLE_PERMISSIONS, role)
+  );
+}
+
 export const ROLE_PERMISSIONS: Record<RoleKey, PermissionKey[]> = {
   owner: [...ALL_PERMISSIONS],
   manager: [
@@ -114,5 +121,5 @@ export function resolveEffectivePermissions(
   }
 
   // Only memberships that have not yet been migrated use role defaults.
-  return [...(ROLE_PERMISSIONS[(role as RoleKey)] ?? ROLE_PERMISSIONS.cashier)];
+  return [...(isRoleKey(role) ? ROLE_PERMISSIONS[role] : ROLE_PERMISSIONS.cashier)];
 }

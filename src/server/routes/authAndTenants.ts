@@ -14,7 +14,7 @@ import {
   users,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
-import { ALL_PERMISSIONS, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
+import { ALL_PERMISSIONS, isRoleKey, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
 import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
 import {
   enrichShiftsWithCarryover,
@@ -127,23 +127,50 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       .from(branches)
       .where(eq(branches.tenantId, activeTenant.id));
 
-    await reconcileNegativeShiftBalances(activeTenant.id);
+    // /me is also used to bootstrap the client UI, so it must apply the same
+    // branch visibility rules as the tenant-scoped API routes. Owners and
+    // managers can see every branch; other staff see only assigned branches.
+    const branchAccessAll =
+      activeMembership.role === 'owner' || activeMembership.role === 'manager';
+    let allowedBranchIds = tenantBranches.map((branch) => branch.id);
+    if (!branchAccessAll) {
+      const assignments = await db
+        .select({ branchId: tenantUserBranches.branchId })
+        .from(tenantUserBranches)
+        .where(
+          and(
+            eq(tenantUserBranches.tenantId, activeTenant.id),
+            eq(tenantUserBranches.tenantUserId, activeMembership.id)
+          )
+        );
+      allowedBranchIds = assignments.map((assignment) => assignment.branchId);
+    }
+    const allowedBranchSet = new Set(allowedBranchIds);
+    const visibleBranches = tenantBranches.filter((branch) => allowedBranchSet.has(branch.id));
 
-    const openShiftRows = await db
-      .select({
-        shift: cashierShifts,
-        cashierEmail: users.email,
-        cashierName: users.fullName,
-      })
-      .from(cashierShifts)
-      .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
-      .where(
-        and(
-          eq(cashierShifts.tenantId, activeTenant.id),
-          eq(cashierShifts.status, 'open')
-        )
-      )
-      .orderBy(desc(cashierShifts.openedAt));
+    await reconcileNegativeShiftBalances(
+      activeTenant.id,
+      branchAccessAll ? undefined : allowedBranchIds
+    );
+
+    const openShiftRows = allowedBranchIds.length
+      ? await db
+          .select({
+            shift: cashierShifts,
+            cashierEmail: users.email,
+            cashierName: users.fullName,
+          })
+          .from(cashierShifts)
+          .innerJoin(users, eq(cashierShifts.cashierUserId, users.id))
+          .where(
+            and(
+              eq(cashierShifts.tenantId, activeTenant.id),
+              eq(cashierShifts.status, 'open'),
+              inArray(cashierShifts.branchId, allowedBranchIds)
+            )
+          )
+          .orderBy(desc(cashierShifts.openedAt))
+      : [];
 
     const flatOpenRows = openShiftRows.map((r) => ({
       ...r.shift,
@@ -151,11 +178,12 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       cashierName: r.cashierName,
     }));
     const enrichedOpenRows = await enrichShiftsWithCarryover(activeTenant.id, flatOpenRows);
+    const visibleOpenRows = enrichedOpenRows.filter((row) => allowedBranchSet.has(row.branchId));
 
-    const openShifts = enrichedOpenRows.filter((r) => r.cashierUserId === dbUser.id);
+    const openShifts = visibleOpenRows.filter((r) => r.cashierUserId === dbUser.id);
 
     const openBranchRegisters: Record<string, typeof openShifts[number]> = {};
-    for (const r of enrichedOpenRows) {
+    for (const r of visibleOpenRows) {
       if (!openBranchRegisters[r.branchId]) {
         openBranchRegisters[r.branchId] = r;
       }
@@ -163,7 +191,7 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
 
     const nextShiftFloats = await getNextShiftFloatsByBranch(
       activeTenant.id,
-      tenantBranches.map((b) => b.id)
+      visibleBranches.map((b) => b.id)
     );
 
     const previewRole = req.headers['x-role-preview'] as string | undefined;
@@ -173,9 +201,9 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
       activeMembership.permissions
     );
 
-    if (activeMembership.role === 'owner' && previewRole && previewRole in ROLE_PERMISSIONS) {
+    if (activeMembership.role === 'owner' && isRoleKey(previewRole)) {
       effectiveRole = previewRole;
-      permissions = ROLE_PERMISSIONS[previewRole as RoleKey];
+      permissions = ROLE_PERMISSIONS[previewRole];
     }
 
     res.json({
@@ -188,7 +216,7 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
           effectiveRole,
           effectivePermissions: permissions,
         },
-        branches: tenantBranches,
+        branches: visibleBranches,
         openShifts,
         openBranchRegisters,
         nextShiftFloats,
@@ -548,7 +576,7 @@ authAndTenantsRouter.post(
       const authAdmin = createClient(supabaseUrl, serviceRoleKey, {
         auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
       });
-      if (!(role in ROLE_PERMISSIONS)) {
+      if (!isRoleKey(role)) {
         return res.status(400).json({ error: 'Invalid role specified.' });
       }
       if (role === 'owner' && req.effectiveRole !== 'owner') {
@@ -622,7 +650,7 @@ authAndTenantsRouter.post(
       const basePerms =
         requestedPerms !== null
           ? Array.from(new Set(requestedPerms))
-          : [...ROLE_PERMISSIONS[role as RoleKey]];
+          : [...ROLE_PERMISSIONS[role]];
       let rolePerms =
         authorizeSaleEdit === true && !basePerms.includes('sales:edit')
           ? [...basePerms, 'sales:edit']
@@ -734,7 +762,11 @@ authAndTenantsRouter.patch(
         }
       }
 
-      const nextRole = role && role in ROLE_PERMISSIONS ? role : existing.role;
+      const nextRole: RoleKey = isRoleKey(role)
+        ? role
+        : isRoleKey(existing.role)
+          ? existing.role
+          : 'cashier';
       if ((existing.role === 'owner' || nextRole === 'owner') && req.effectiveRole !== 'owner') {
         return res.status(403).json({
           error: 'Only the business owner can modify owner accounts or assign the Owner role.',
@@ -790,7 +822,7 @@ authAndTenantsRouter.patch(
         existing.role === 'owner' || (existing.permissions || []).includes('sales:edit');
       const existingHadRegisterManage =
         existing.role === 'owner' ||
-        ROLE_PERMISSIONS[existing.role as RoleKey]?.includes('shifts:manage') ||
+        (isRoleKey(existing.role) && ROLE_PERMISSIONS[existing.role].includes('shifts:manage')) ||
         (existing.permissions || []).includes('shifts:manage');
 
       let nextPerms: string[];
@@ -804,7 +836,7 @@ authAndTenantsRouter.patch(
           sanitizedRequestedPerms ||
           (existing.permissions && existing.permissions.length > 0
             ? existing.permissions
-            : ROLE_PERMISSIONS[nextRole as RoleKey]);
+            : ROLE_PERMISSIONS[nextRole]);
         if (authorizeSaleEdit || nextRole === 'owner') {
           nextPerms = Array.from(new Set([...seedPerms, 'sales:edit']));
         } else {
@@ -822,7 +854,7 @@ authAndTenantsRouter.patch(
             ? Array.from(new Set([...sanitizedRequestedPerms, 'sales:edit']))
             : sanitizedRequestedPerms;
       } else if (role && role !== existing.role) {
-        const baseRolePerms = [...ROLE_PERMISSIONS[nextRole as RoleKey]];
+        const baseRolePerms = [...ROLE_PERMISSIONS[nextRole]];
         if (existingHadSalesEdit && req.effectiveRole === 'owner' && !baseRolePerms.includes('sales:edit')) {
           baseRolePerms.push('sales:edit');
         }
@@ -835,7 +867,7 @@ authAndTenantsRouter.patch(
       }
 
       if (typeof authorizeRegisterManage === 'boolean') {
-        if (authorizeRegisterManage || nextRole === 'owner' || ROLE_PERMISSIONS[nextRole as RoleKey]?.includes('shifts:manage')) {
+        if (authorizeRegisterManage || nextRole === 'owner' || ROLE_PERMISSIONS[nextRole].includes('shifts:manage')) {
           nextPerms = Array.from(new Set([...nextPerms, 'shifts:manage']));
         } else {
           nextPerms = nextPerms.filter((p) => p !== 'shifts:manage');
@@ -947,7 +979,7 @@ authAndTenantsRouter.patch(
           salesEditAuthorized: updated.role === 'owner' || updated.permissions.includes('sales:edit'),
           registerManageAuthorized:
             updated.role === 'owner' ||
-            ROLE_PERMISSIONS[updated.role as RoleKey]?.includes('shifts:manage') ||
+            (isRoleKey(updated.role) && ROLE_PERMISSIONS[updated.role].includes('shifts:manage')) ||
             updated.permissions.includes('shifts:manage'),
         },
       });

@@ -3,7 +3,7 @@ import { and, eq, ne } from 'drizzle-orm';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db, ensureSchemaUpgrades } from '../db/index.ts';
 import { auditLogs, branches, tenantUserBranches, tenantUsers, tenants, users } from '../db/schema.ts';
-import { PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from './rbac.ts';
+import { isRoleKey, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS } from './rbac.ts';
 
 export interface DbUser {
   id: number;
@@ -175,11 +175,10 @@ export async function requireTenantContext(req: AuthRequest, res: Response, next
     const previewRole = req.headers['x-role-preview'] as string | undefined;
     if (
       selectedMembership.role === 'owner' &&
-      previewRole &&
-      previewRole in ROLE_PERMISSIONS
+      isRoleKey(previewRole)
     ) {
       req.effectiveRole = previewRole;
-      req.permissions = ROLE_PERMISSIONS[previewRole as RoleKey];
+      req.permissions = ROLE_PERMISSIONS[previewRole];
     } else {
       req.effectiveRole = selectedMembership.role;
       req.permissions = resolveEffectivePermissions(

@@ -38,7 +38,10 @@ export const posAndSalesRouter = Router();
 posAndSalesRouter.get('/shifts', requireAuth, requireTenantContext, async (req: AuthRequest, res) => {
   try {
     const tenantId = req.tenant!.id;
-    await reconcileNegativeShiftBalances(tenantId);
+    await reconcileNegativeShiftBalances(
+      tenantId,
+      req.branchAccessAll ? undefined : req.branchIds || []
+    );
     const [rows, tenantBranches] = await Promise.all([
       db
         .select({
