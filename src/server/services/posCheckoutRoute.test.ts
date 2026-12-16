@@ -587,7 +587,7 @@ test('M-Pesa finalization rejects callback amount and phone mismatches without p
 });
 
 test('M-Pesa callback rejects malformed token and checkout request identifier', async () => {
-  const malformed = await fetch(`${baseUrl}/mpesa/callback?token=not-a-token`, {
+  const malformed = await fetch(`${baseUrl}/mpesa/callback?token=${'a'.repeat(64)}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ Body: { stkCallback: { CheckoutRequestID: 'ws_CO_BAD', ResultCode: 0, ResultDesc: 'Success' } } }),
   });
