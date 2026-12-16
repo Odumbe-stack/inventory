@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { getSupabaseClient, initSupabaseClient } from '../lib/supabase';
 import type { Branch, CashierShift, DbUser, NextShiftFloatInfo, Tenant, TenantMembership } from '../types/hims';
 
@@ -61,6 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [rolePreview, setRolePreview] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const initialSessionTokenRef = useRef<string | null>(null);
 
   const getAccessToken = useCallback(async (): Promise<string> => {
     const client = getSupabaseClient() || (await initSupabaseClient());
@@ -188,6 +189,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [getAccessToken, selectedTenantId, rolePreview, clearWorkspaceState]
   );
 
+  const loadMeRef = useRef(loadMe);
+  loadMeRef.current = loadMe;
+
   useEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
@@ -220,7 +224,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           email: supUser.email ?? null,
           displayName: typeof meta.full_name === 'string' ? meta.full_name : null,
         });
-        loadMe(data.session.access_token);
+        initialSessionTokenRef.current = data.session.access_token;
+        loadMeRef.current(data.session.access_token);
       } else {
         setAuthUser(null);
         clearWorkspaceState();
@@ -237,7 +242,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             email: session.user.email ?? null,
             displayName: typeof meta.full_name === 'string' ? meta.full_name : null,
           });
-          loadMe(session.access_token);
+          loadMeRef.current(session.access_token);
         } else {
           setAuthUser(null);
           clearWorkspaceState();
@@ -251,7 +256,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       active = false;
       if (unsubscribe) unsubscribe();
     };
-  }, [clearWorkspaceState, loadMe]);
+  }, [clearWorkspaceState]);
 
   const signInWithGoogle = async () => {
     setAuthError(null);
