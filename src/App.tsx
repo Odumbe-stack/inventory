@@ -52,7 +52,14 @@ function BusinessWorkspace() {
     }
 
     if (restoredNavigationKey.current !== navigationStorageKey) {
-      const savedSection = window.sessionStorage.getItem(navigationStorageKey);
+      const legacyNavigationStorageKey = authUser && activeTenant
+        ? `hims:last-section:${authUser.uid}:${activeTenant.id}`
+        : null;
+      const savedSection =
+        window.sessionStorage.getItem(navigationStorageKey) ||
+        (legacyNavigationStorageKey
+          ? window.sessionStorage.getItem(legacyNavigationStorageKey)
+          : null);
       const validSections: NavSectionKey[] = [
         'dashboard', 'pos', 'quotations', 'sales', 'returns', 'shifts',
         'products', 'inventory', 'transfers', 'purchasing', 'customers',
