@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Building2, CheckCircle2, ChevronRight, Store } from 'lucide-react';
+import type { FormEvent } from 'react';
+import { Building2, CheckCircle2, ChevronRight } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getOnboardingIndustries } from '../platform/industryRegistry';
 
@@ -12,7 +13,7 @@ export function BusinessOnboarding() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setError('');
     if (!businessName.trim() || !industryKey) {
