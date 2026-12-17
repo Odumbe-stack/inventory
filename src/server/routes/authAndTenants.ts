@@ -387,7 +387,7 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
           name: tenant.name,
           industryKey,
           currency: tenant.currency,
-          deploymentMode,
+          deploymentMode: tenant.deploymentMode,
           referenceProfile: industryKey === 'hardware_retail' ? 'hardware_retail' : 'minimal',
         },
       });
