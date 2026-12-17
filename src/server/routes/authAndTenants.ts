@@ -270,8 +270,6 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
       timezone = 'Africa/Nairobi',
       branchName,
       branchCode = 'MAIN',
-      deploymentMode = 'centralized',
-      licenseTier = 'standard',
     } = req.body;
 
     if (!name || typeof name !== 'string' || !name.trim() || name.trim().length > 160) {
@@ -312,8 +310,8 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
           industryKey,
           currency,
           timezone,
-          deploymentMode,
-          licenseTier,
+          deploymentMode: 'centralized',
+          licenseTier: 'standard',
           enableShifts: industryKey === 'hardware_retail',
           receiptHeader: name.trim().toUpperCase(),
           receiptFooter: industryKey === 'hardware_retail'
