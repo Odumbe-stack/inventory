@@ -28,7 +28,7 @@ function SectionLoading() {
   );
 }
 
-function HimsWorkspace() {
+function BusinessWorkspace() {
   const { authUser, activeTenant, branches, loading, authError, signOut, hasPermission } = useAuth();
   const restoredNavigationKey = useRef<string | null>(null);
   const [activeNav, setActiveNav] = useState<NavSectionKey>(() => {
@@ -42,7 +42,7 @@ function HimsWorkspace() {
   // Restore the last workspace section per signed-in user and business.
   // sessionStorage is tab-scoped and stores navigation only, never credentials or payment state.
   const navigationStorageKey = authUser && activeTenant
-    ? `hims:last-section:${authUser.uid}:${activeTenant.id}`
+    ? `gbmp:last-section:${authUser.uid}:${activeTenant.id}`
     : null;
 
   useLayoutEffect(() => {
@@ -172,7 +172,7 @@ export default function App() {
     <AuthProvider>
       <ToastProvider>
         <WorkspacePanelProvider>
-          <HimsWorkspace />
+          <BusinessWorkspace />
         </WorkspacePanelProvider>
       </ToastProvider>
     </AuthProvider>
