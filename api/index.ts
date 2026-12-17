@@ -23,7 +23,7 @@ app.get('/api/v1/health', async (_req, res) => {
     await checkDatabaseConnection();
     return res.status(200).json({
       status: 'ok',
-      service: 'hims-api',
+      service: 'gbmp-api',
       database: 'connected',
       timestamp: new Date().toISOString(),
     });
