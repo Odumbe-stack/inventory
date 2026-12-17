@@ -10,6 +10,7 @@ export interface Tenant {
   id: string;
   name: string;
   slug: string;
+  industryKey?: string | null;
   deploymentMode: string;
   licenseTier: string;
   status: string;
@@ -50,6 +51,7 @@ export interface TenantMembership {
   currency: string;
   deploymentMode: string;
   licenseTier: string;
+  industryKey?: string | null;
   effectiveRole?: string;
   effectivePermissions?: string[];
 }

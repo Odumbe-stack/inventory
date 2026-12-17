@@ -13,6 +13,7 @@ interface AuthContextValue {
   authUser: AuthSessionUser | null;
   dbUser: DbUser | null;
   memberships: TenantMembership[];
+  onboardingRequired: boolean;
   activeTenant: Tenant | null;
   activeMembership: TenantMembership | null;
   branches: Branch[];
@@ -50,6 +51,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
   const [dbUser, setDbUser] = useState<DbUser | null>(null);
   const [memberships, setMemberships] = useState<TenantMembership[]>([]);
+  const [onboardingRequired, setOnboardingRequired] = useState<boolean>(false);
   const [activeTenant, setActiveTenant] = useState<Tenant | null>(null);
   const [activeMembership, setActiveMembership] = useState<TenantMembership | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
@@ -78,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearWorkspaceState = useCallback(() => {
     setDbUser(null);
     setMemberships([]);
+    setOnboardingRequired(false);
     setActiveTenant(null);
     setActiveMembership(null);
     setBranches([]);
@@ -162,6 +165,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         const data = json.data;
+        if (data.onboardingRequired === true) {
+          setDbUser(data.user);
+          setMemberships([]);
+          setOnboardingRequired(true);
+          setActiveTenant(null);
+          setActiveMembership(null);
+          setBranches([]);
+          setOpenShifts([]);
+          setOpenBranchRegisters({});
+          setNextShiftFloats({});
+          setSelectedTenantId('');
+          setActiveBranchId('');
+          return;
+        }
+
+        setOnboardingRequired(false);
         setDbUser(data.user);
         setMemberships(data.memberships);
         setActiveTenant(data.activeTenant);
@@ -389,6 +408,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authUser,
         dbUser,
         memberships,
+        onboardingRequired,
         activeTenant,
         activeMembership,
         branches,

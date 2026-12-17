@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db, ensureSchemaUpgrades } from '../db/index.ts';
 import { auditLogs, branches, tenantUserBranches, tenantUsers, tenants, users } from '../db/schema.ts';
@@ -82,17 +82,8 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
       throw new Error('User upsert did not return a database user.');
     }
 
-    // Ensure owner memberships can never stay deactivated
-    await db
-      .update(tenantUsers)
-      .set({ status: 'active', userId: req.dbUser.id })
-      .where(
-        and(
-          eq(tenantUsers.email, email),
-          eq(tenantUsers.role, 'owner'),
-          ne(tenantUsers.status, 'active')
-        )
-      );
+    // Never reactivate an inactive membership during authentication.
+    // Only active invitations are linked to this authenticated user below.
 
     // Link any pending tenant_users invitations matching this email
     await db

@@ -15,7 +15,7 @@ import {
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth, requirePermission, requireTenantContext } from '../middleware.ts';
 import { ALL_PERMISSIONS, isRoleKey, PermissionKey, resolveEffectivePermissions, ROLE_PERMISSIONS, RoleKey } from '../rbac.ts';
-import { bootstrapInitialTenantIfEmpty } from '../seed.ts';
+import { isOnboardingEnabledIndustry } from '../../platform/industryRegistry.ts';
 import {
   enrichShiftsWithCarryover,
   getNextShiftFloatsByBranch,
@@ -64,19 +64,6 @@ authAndTenantsRouter.get('/auth/config', (_req, res) => {
 authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
-    await bootstrapInitialTenantIfEmpty(dbUser);
-
-    await db
-      .update(tenantUsers)
-      .set({ status: 'active', userId: dbUser.id })
-      .where(
-        and(
-          eq(tenantUsers.email, dbUser.email),
-          eq(tenantUsers.role, 'owner'),
-          ne(tenantUsers.status, 'active')
-        )
-      );
-
     const memberships = await db
       .select({
         id: tenantUsers.id,
@@ -91,6 +78,7 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
         currency: tenants.currency,
         deploymentMode: tenants.deploymentMode,
         licenseTier: tenants.licenseTier,
+        industryKey: tenants.industryKey,
       })
       .from(tenantUsers)
       .innerJoin(tenants, eq(tenantUsers.tenantId, tenants.id))
@@ -110,7 +98,32 @@ authAndTenantsRouter.get('/me', requireAuth, async (req: AuthRequest, res) => {
     const activeMembership = requestedMembership || memberships[0];
 
     if (!activeMembership) {
-      return res.status(403).json({ error: 'No active business membership.' });
+      // Inactive memberships may represent revoked access or a pending invitation.
+      // Never convert them into a new-business onboarding path.
+      const [inactiveMembership] = await db
+        .select({ id: tenantUsers.id })
+        .from(tenantUsers)
+        .where(
+          and(
+            eq(tenantUsers.email, dbUser.email),
+            ne(tenantUsers.status, 'active')
+          )
+        )
+        .limit(1);
+
+      if (inactiveMembership) {
+        return res.status(403).json({
+          error: 'Your business membership is inactive or awaiting activation. Contact the business administrator.',
+        });
+      }
+
+      return res.json({
+        data: {
+          user: dbUser,
+          memberships: [],
+          onboardingRequired: true,
+        },
+      });
     }
 
     const [activeTenant] = await db
@@ -247,12 +260,35 @@ authAndTenantsRouter.get('/tenants', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
-// POST /api/v1/tenants - Provision a new independent hardware business tenant
+// POST /api/v1/tenants - Provision a business with an explicitly selected industry.
 authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { name, currency = 'KES', timezone = 'Africa/Nairobi', branchName, branchCode = 'MAIN', deploymentMode = 'centralized', licenseTier = 'standard' } = req.body;
-    if (!name || typeof name !== 'string' || !name.trim()) {
-      return res.status(400).json({ error: 'Business name is required.' });
+    const {
+      name,
+      industryKey,
+      currency = 'KES',
+      timezone = 'Africa/Nairobi',
+      branchName,
+      branchCode = 'MAIN',
+    } = req.body;
+
+    if (!name || typeof name !== 'string' || !name.trim() || name.trim().length > 160) {
+      return res.status(400).json({ error: 'A business name between 1 and 160 characters is required.' });
+    }
+    if (!isOnboardingEnabledIndustry(industryKey)) {
+      return res.status(400).json({
+        error: 'Choose an industry currently enabled for onboarding.',
+      });
+    }
+    if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+      return res.status(400).json({ error: 'Currency must be a valid three-letter code.' });
+    }
+    if (typeof timezone !== 'string' || timezone.length > 80) {
+      return res.status(400).json({ error: 'A valid timezone is required.' });
+    }
+    const resolvedBranchCode = String(branchCode || 'MAIN').trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{2,12}$/.test(resolvedBranchCode)) {
+      return res.status(400).json({ error: 'Branch code must be 2–12 letters, numbers, hyphens or underscores.' });
     }
 
     const dbUser = req.dbUser!;
@@ -271,11 +307,16 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
         .values({
           name: name.trim(),
           slug,
+          industryKey,
           currency,
           timezone,
-          deploymentMode,
-          licenseTier,
+          deploymentMode: 'centralized',
+          licenseTier: 'standard',
+          enableShifts: industryKey === 'hardware_retail',
           receiptHeader: name.trim().toUpperCase(),
+          receiptFooter: industryKey === 'hardware_retail'
+            ? 'Goods once sold are subject to store return policy.'
+            : 'Thank you for your business.',
           email: dbUser.email,
         })
         .returning();
@@ -288,7 +329,7 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
         .values({
           tenantId: tenant.id,
           name: resolvedBranchName,
-          code: String(branchCode || 'MAIN').trim().toUpperCase(),
+          code: resolvedBranchCode,
         })
         .returning();
 
@@ -303,34 +344,36 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
         status: 'active',
       });
 
-      await tx.insert(unitsOfMeasure).values([
-        { tenantId: tenant.id, code: 'PCS', name: 'Piece', precision: 0 },
-        { tenantId: tenant.id, code: 'PKT', name: 'Packet', precision: 0 },
-        { tenantId: tenant.id, code: 'BOX', name: 'Box', precision: 0 },
-        { tenantId: tenant.id, code: 'CTN', name: 'Carton', precision: 0 },
-        { tenantId: tenant.id, code: 'DOZ', name: 'Dozen', precision: 0 },
-        { tenantId: tenant.id, code: 'PRS', name: 'Pair', precision: 0 },
-        { tenantId: tenant.id, code: 'SET', name: 'Set', precision: 0 },
-        { tenantId: tenant.id, code: 'BAG', name: 'Bag', precision: 0 },
-        { tenantId: tenant.id, code: 'KG', name: 'Kilogram', precision: 2 },
-        { tenantId: tenant.id, code: 'MTR', name: 'Metre', precision: 2 },
-        { tenantId: tenant.id, code: 'FT', name: 'Foot', precision: 2 },
-        { tenantId: tenant.id, code: 'LGH', name: 'Length', precision: 0 },
-        { tenantId: tenant.id, code: 'SHT', name: 'Sheet', precision: 0 },
-        { tenantId: tenant.id, code: 'ROL', name: 'Roll', precision: 0 },
-        { tenantId: tenant.id, code: 'BND', name: 'Bundle', precision: 0 },
-        { tenantId: tenant.id, code: 'PLT', name: 'Pallet', precision: 0 },
-        { tenantId: tenant.id, code: 'LTR', name: 'Litre', precision: 2 },
-        { tenantId: tenant.id, code: 'TIN', name: 'Tin', precision: 0 },
-        { tenantId: tenant.id, code: 'BKT', name: 'Bucket', precision: 0 },
-        { tenantId: tenant.id, code: 'CAN', name: 'Can / Tube', precision: 0 },
-        { tenantId: tenant.id, code: 'DRM', name: 'Drum', precision: 0 },
-      ]);
+      if (industryKey === 'hardware_retail') {
+        await tx.insert(unitsOfMeasure).values([
+          { tenantId: tenant.id, code: 'PCS', name: 'Piece', precision: 0 },
+          { tenantId: tenant.id, code: 'PKT', name: 'Packet', precision: 0 },
+          { tenantId: tenant.id, code: 'BOX', name: 'Box', precision: 0 },
+          { tenantId: tenant.id, code: 'CTN', name: 'Carton', precision: 0 },
+          { tenantId: tenant.id, code: 'DOZ', name: 'Dozen', precision: 0 },
+          { tenantId: tenant.id, code: 'PRS', name: 'Pair', precision: 0 },
+          { tenantId: tenant.id, code: 'SET', name: 'Set', precision: 0 },
+          { tenantId: tenant.id, code: 'BAG', name: 'Bag', precision: 0 },
+          { tenantId: tenant.id, code: 'KG', name: 'Kilogram', precision: 2 },
+          { tenantId: tenant.id, code: 'MTR', name: 'Metre', precision: 2 },
+          { tenantId: tenant.id, code: 'FT', name: 'Foot', precision: 2 },
+          { tenantId: tenant.id, code: 'LGH', name: 'Length', precision: 0 },
+          { tenantId: tenant.id, code: 'SHT', name: 'Sheet', precision: 0 },
+          { tenantId: tenant.id, code: 'ROL', name: 'Roll', precision: 0 },
+          { tenantId: tenant.id, code: 'BND', name: 'Bundle', precision: 0 },
+          { tenantId: tenant.id, code: 'PLT', name: 'Pallet', precision: 0 },
+          { tenantId: tenant.id, code: 'LTR', name: 'Litre', precision: 2 },
+          { tenantId: tenant.id, code: 'TIN', name: 'Tin', precision: 0 },
+          { tenantId: tenant.id, code: 'BKT', name: 'Bucket', precision: 0 },
+          { tenantId: tenant.id, code: 'CAN', name: 'Can / Tube', precision: 0 },
+          { tenantId: tenant.id, code: 'DRM', name: 'Drum', precision: 0 },
+        ]);
 
-      await tx.insert(categories).values([
-        { tenantId: tenant.id, name: 'General Hardware' },
-        { tenantId: tenant.id, name: 'Building Materials' },
-      ]);
+        await tx.insert(categories).values([
+          { tenantId: tenant.id, name: 'General Hardware' },
+          { tenantId: tenant.id, name: 'Building Materials' },
+        ]);
+      }
 
       await tx.insert(auditLogs).values({
         tenantId: tenant.id,
@@ -340,7 +383,13 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
         action: 'TENANT_CREATED',
         entityType: 'tenant',
         entityId: tenant.id,
-        summary: { name: tenant.name, currency: tenant.currency, deploymentMode },
+        summary: {
+          name: tenant.name,
+          industryKey,
+          currency: tenant.currency,
+          deploymentMode: tenant.deploymentMode,
+          referenceProfile: industryKey === 'hardware_retail' ? 'hardware_retail' : 'minimal',
+        },
       });
 
       return tenant;
