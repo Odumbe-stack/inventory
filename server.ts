@@ -39,7 +39,7 @@ app.get('/api/v1/health', async (_req, res) => {
     console.error('[Health] PostgreSQL connectivity check failed:', error);
     return res.status(503).json({
       status: 'error',
-      service: 'hims-api',
+      service: 'gbmp-api',
       database: 'unavailable',
       timestamp: new Date().toISOString(),
     });
