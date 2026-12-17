@@ -4,6 +4,7 @@ import { ToastProvider } from './components/ui/Toast';
 import { WorkspacePanelProvider } from './components/ui/Modal';
 import { AppShell, NavSectionKey } from './components/layout/AppShell';
 import { SignInScreen } from './features/SignInScreen';
+import { BusinessOnboarding } from './features/BusinessOnboarding';
 
 // Keep the initial workspace bundle small. Each major screen is downloaded only
 // when the user opens it, instead of loading every feature during sign-in.
@@ -29,7 +30,7 @@ function SectionLoading() {
 }
 
 function BusinessWorkspace() {
-  const { authUser, activeTenant, branches, loading, authError, signOut, hasPermission } = useAuth();
+  const { authUser, activeTenant, branches, loading, authError, signOut, hasPermission, onboardingRequired } = useAuth();
   const restoredNavigationKey = useRef<string | null>(null);
   const [activeNav, setActiveNav] = useState<NavSectionKey>(() => {
     if (typeof window !== 'undefined') {
@@ -98,6 +99,10 @@ function BusinessWorkspace() {
 
   if (!authUser) {
     return <SignInScreen />;
+  }
+
+  if (onboardingRequired) {
+    return <BusinessOnboarding />;
   }
 
   if (authError && !activeTenant) {
