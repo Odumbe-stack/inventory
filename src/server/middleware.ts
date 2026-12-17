@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { isServerSupabaseAuthConfigured, verifySupabaseToken } from '../lib/supabase-admin.ts';
 import { db, ensureSchemaUpgrades } from '../db/index.ts';
 import { auditLogs, branches, tenantUserBranches, tenantUsers, tenants, users } from '../db/schema.ts';
