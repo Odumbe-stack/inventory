@@ -314,7 +314,11 @@ authAndTenantsRouter.post('/tenants', requireAuth, async (req: AuthRequest, res)
           timezone,
           deploymentMode,
           licenseTier,
+          enableShifts: industryKey === 'hardware_retail',
           receiptHeader: name.trim().toUpperCase(),
+          receiptFooter: industryKey === 'hardware_retail'
+            ? 'Goods once sold are subject to store return policy.'
+            : 'Thank you for your business.',
           email: dbUser.email,
         })
         .returning();
