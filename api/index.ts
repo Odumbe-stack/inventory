@@ -23,7 +23,7 @@ app.get('/api/v1/health', async (_req, res) => {
     await checkDatabaseConnection();
     return res.status(200).json({
       status: 'ok',
-      service: 'hims-api',
+      service: 'gbmp-api',
       database: 'connected',
       timestamp: new Date().toISOString(),
     });
@@ -31,7 +31,7 @@ app.get('/api/v1/health', async (_req, res) => {
     console.error('[Health] PostgreSQL connectivity check failed:', error);
     return res.status(503).json({
       status: 'error',
-      service: 'hims-api',
+      service: 'gbmp-api',
       database: 'unavailable',
       timestamp: new Date().toISOString(),
     });
