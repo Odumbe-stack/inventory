@@ -28,6 +28,7 @@ export const tenants = pgTable('tenants', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: text('name').notNull(),
   slug: text('slug').notNull().unique(),
+  industryKey: text('industry_key'),
   deploymentMode: text('deployment_mode').notNull().default('centralized'), // centralized | dedicated
   licenseTier: text('license_tier').notNull().default('standard'), // starter | standard | enterprise
   status: text('status').notNull().default('active'), // active | suspended
