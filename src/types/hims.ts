@@ -51,6 +51,7 @@ export interface TenantMembership {
   currency: string;
   deploymentMode: string;
   licenseTier: string;
+  industryKey: string | null;
   effectiveRole?: string;
   effectivePermissions?: string[];
 }
