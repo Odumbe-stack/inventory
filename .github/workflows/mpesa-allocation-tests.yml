@@ -12,6 +12,9 @@ on:
       - 'src/server/routes/mpesa.ts'
       - 'src/server/services/mpesaAllocation.ts'
       - 'src/server/services/mpesaAllocation.test.ts'
+      - 'src/server/services/mpesaStatus.test.ts'
+      - 'src/server/services/posCheckoutRoute.test.ts'
+      - '.github/workflows/mpesa-allocation-tests.yml'
       - 'src/db/**'
       - 'drizzle/**'
 

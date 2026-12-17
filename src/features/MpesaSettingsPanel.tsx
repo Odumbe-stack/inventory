@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Building2, CheckCircle2, CircleAlert, Loader2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/ui/Toast';
+import { MpesaTransactionHistory } from './MpesaTransactionHistory';
 
 interface MpesaBusinessConfig {
   business_shortcode: string;
@@ -155,6 +156,9 @@ export function MpesaSettingsPanel() {
             </div>
           </>
         )}
+      </div>
+      <div className="px-5 pb-5">
+        <MpesaTransactionHistory />
       </div>
     </section>
   );
