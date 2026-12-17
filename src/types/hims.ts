@@ -10,6 +10,7 @@ export interface Tenant {
   id: string;
   name: string;
   slug: string;
+  industryKey: string | null;
   deploymentMode: string;
   licenseTier: string;
   status: string;
