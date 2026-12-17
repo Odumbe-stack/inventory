@@ -140,11 +140,11 @@ export function AppShell({ activeNav, onNavigate, children }: AppShellProps) {
         <div className="h-16 px-5 flex items-center justify-between border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center font-display font-bold text-white text-sm shrink-0">
-              H
+              G
             </div>
             <div className="min-w-0">
               <div className="font-display font-bold text-base tracking-tight text-white truncate">
-                HIMS
+                GBMP
               </div>
             </div>
           </div>
